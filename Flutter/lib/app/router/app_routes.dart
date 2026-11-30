@@ -6,6 +6,7 @@ abstract final class AppRoutes {
   static const String films = '/films';
   static const String notes = '/notes';
   static const String player = '/player';
+  static const String playlist = '/playlist';
   static const String downloads = '/downloads';
   static const String offlineHistory = '/offline-history';
   static const String logs = '/logs';

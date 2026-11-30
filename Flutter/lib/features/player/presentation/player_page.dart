@@ -4,9 +4,11 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../../app/bootstrap/bootstrap_providers.dart';
+import '../../../app/router/app_routes.dart';
 import '../../../app/theme/app_theme.dart';
 import '../../app_updates/apk_update_controller.dart';
 import '../../../core/errors/failure.dart';
@@ -28,6 +30,9 @@ import '../../notes/data/notes_repository.dart';
 import '../../notes/presentation/mark_caption_dialog.dart';
 import '../../notes/presentation/notes_section.dart';
 import '../../notes/presentation/rating_dialog.dart';
+import '../../playlists/data/playlists_api.dart';
+import '../../playlists/domain/playlist_models.dart';
+import '../../playlists/presentation/video_playlists_sheet.dart';
 import '../../transcript/presentation/transcript_panel.dart';
 import 'player_chapter_bar.dart';
 import 'player_controller.dart';
@@ -100,6 +105,18 @@ Future<void> _jumpToNearestTimestamp({
   await controller.seek(nearest.position);
 }
 
+/// The server playlists a video is in, by name; empty without a server (or
+/// in lightweight tests, which have no network composition root).
+final AutoDisposeFutureProviderFamily<List<PlaylistInfo>, int>
+    _videoPlaylistsProvider = FutureProvider.autoDispose
+        .family<List<PlaylistInfo>, int>((Ref ref, int videoId) async {
+  try {
+    return await ref.read(playlistsApiProvider).forVideo(videoId);
+  } catch (_) {
+    return const <PlaylistInfo>[];
+  }
+});
+
 class PlayerPage extends ConsumerStatefulWidget {
   const PlayerPage({
     super.key,
@@ -128,6 +145,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   bool _isDeleteDialogVisible = false;
   bool _isFullscreenOpen = false;
   bool _isFinishingViewing = false;
+  bool _isAddingToWatchWithAlena = false;
 
   /// Whether the phone layout has scrolled the controls out of sight.
   final ValueNotifier<bool> _controlsScrolledAway = ValueNotifier<bool>(false);
@@ -400,6 +418,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     final bool isOfflineFallback =
         ref.watch(authNotifierProvider).isOfflineFallback;
     final bool remoteActionsDisabled = isOffline || isOfflineFallback;
+    final List<PlaylistInfo> memberships = remoteActionsDisabled
+        ? const <PlaylistInfo>[]
+        : ref.watch(_videoPlaylistsProvider(videoId)).valueOrNull ??
+            const <PlaylistInfo>[];
+    final bool isInWatchWithAlena =
+        memberships.any((PlaylistInfo p) => p.isWatchWithAlena);
 
     final double maxSeconds =
         math.max(state.duration.inMilliseconds / 1000, 1).toDouble();
@@ -715,6 +739,20 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               ),
             ],
           ),
+          // Playlists get their own row, so the action strip keeps copy link
+          // and delete in sight.
+          if (!remoteActionsDisabled)
+            _PlaylistBar(
+              playlists: memberships,
+              isInWatchWithAlena: isInWatchWithAlena,
+              enabled: !_isDeleteInProgress,
+              isAddingToWatchWithAlena: _isAddingToWatchWithAlena,
+              onWatchWithAlena: () => unawaited(
+                _addToWatchWithAlena(videoId, alreadyThere: isInWatchWithAlena),
+              ),
+              onEdit: () => unawaited(_showPlaylists(videoId)),
+              onOpen: () => unawaited(_openPlaylistOf(memberships)),
+            ),
         ],
       ),
     );
@@ -1324,6 +1362,113 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         const SnackBar(content: Text('Не удалось поставить на скачивание')),
       );
     }
+  }
+
+  Future<void> _addToWatchWithAlena(
+    int videoId, {
+    required bool alreadyThere,
+  }) async {
+    if (alreadyThere) {
+      _showPlaylistSnack('Уже в плейлисте «$watchWithAlenaName»');
+      return;
+    }
+    setState(() => _isAddingToWatchWithAlena = true);
+    String message;
+    try {
+      final PlaylistChange change =
+          await ref.read(playlistsApiProvider).addToWatchWithAlena(videoId);
+      message = change.changed
+          ? 'Добавлено в «$watchWithAlenaName»'
+          : 'Уже в «$watchWithAlenaName»';
+    } catch (_) {
+      message = 'Не удалось добавить в «$watchWithAlenaName»';
+    }
+    if (!mounted) {
+      return;
+    }
+    setState(() => _isAddingToWatchWithAlena = false);
+    ref.invalidate(_videoPlaylistsProvider(videoId));
+    _showPlaylistSnack(message);
+  }
+
+  Future<void> _showPlaylists(int videoId) async {
+    await showVideoPlaylistsSheet(
+      context: context,
+      videoId: videoId,
+      onOpenPlaylist: (PlaylistInfo playlist) =>
+          unawaited(_openPlaylist(playlist.id)),
+    );
+    if (mounted) {
+      ref.invalidate(_videoPlaylistsProvider(videoId));
+    }
+  }
+
+  /// «Посмотреть плейлист»: straight to the page of the only playlist, or a
+  /// choice first when the video is in several.
+  Future<void> _openPlaylistOf(List<PlaylistInfo> playlists) async {
+    if (playlists.length == 1) {
+      return _openPlaylist(playlists.single.id);
+    }
+    final PlaylistInfo? picked = await showModalBottomSheet<PlaylistInfo>(
+      context: context,
+      showDragHandle: true,
+      builder: (BuildContext sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text('Какой плейлист открыть?'),
+            ),
+            for (final PlaylistInfo playlist in playlists)
+              ListTile(
+                leading: Icon(
+                  playlist.isWatchWithAlena
+                      ? Icons.favorite_rounded
+                      : Icons.queue_music_rounded,
+                ),
+                title: Text(playlist.name),
+                trailing: Text('${playlist.count}'),
+                onTap: () => Navigator.of(sheetContext).pop(playlist),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked != null && mounted) {
+      await _openPlaylist(picked.id);
+    }
+  }
+
+  /// Opens the playlist's page; playback starts only from there.
+  Future<void> _openPlaylist(int playlistId) async {
+    await _pauseForPlaylistPage();
+    if (!mounted) {
+      return;
+    }
+    await context.push<void>('${AppRoutes.playlist}/$playlistId');
+    final int? videoId = _resolvedVideoId;
+    if (mounted && videoId != null) {
+      ref.invalidate(_videoPlaylistsProvider(videoId));
+    }
+  }
+
+  Future<void> _pauseForPlaylistPage() async {
+    final int? videoId = _resolvedVideoId;
+    if (videoId == null || videoId <= 0) {
+      return;
+    }
+    try {
+      await ref.read(playerControllerProvider(videoId).notifier).pause();
+    } catch (_) {
+      // Nothing is playing yet.
+    }
+  }
+
+  void _showPlaylistSnack(String message) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _shareVideo(int videoId) async {
@@ -2874,6 +3019,105 @@ class _PlayerActionStrip extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// The video's playlists under the actions: straight into «Смотреть с
+/// Алёной», the sheet of all playlists, the way to a playlist's page and
+/// «В 2 плейлистах: …».
+class _PlaylistBar extends StatelessWidget {
+  const _PlaylistBar({
+    required this.playlists,
+    required this.isInWatchWithAlena,
+    required this.enabled,
+    required this.isAddingToWatchWithAlena,
+    required this.onWatchWithAlena,
+    required this.onEdit,
+    required this.onOpen,
+  });
+
+  final List<PlaylistInfo> playlists;
+  final bool isInWatchWithAlena;
+  final bool enabled;
+  final bool isAddingToWatchWithAlena;
+  final VoidCallback onWatchWithAlena;
+  final VoidCallback onEdit;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final String? line = membershipLine(playlists);
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        key: const Key('player-playlist-memberships'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              Tooltip(
+                message: isInWatchWithAlena
+                    ? 'Уже в плейлисте «$watchWithAlenaName»'
+                    : 'Добавить в «$watchWithAlenaName»',
+                child: FilterChip(
+                  key: const Key('player-watch-with-alena'),
+                  avatar: Icon(
+                    isInWatchWithAlena
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded,
+                    size: 18,
+                    // The selected chip is filled, so the heart takes its label colour.
+                    color: isInWatchWithAlena
+                        ? theme.colorScheme.onPrimary
+                        : theme.colorScheme.primary,
+                  ),
+                  showCheckmark: false,
+                  labelStyle: isInWatchWithAlena
+                      ? TextStyle(color: theme.colorScheme.onPrimary)
+                      : null,
+                  label: Text(
+                    isInWatchWithAlena ? 'Уже в плейлисте' : 'С Алёной',
+                  ),
+                  selected: isInWatchWithAlena,
+                  onSelected: enabled && !isAddingToWatchWithAlena
+                      ? (_) => onWatchWithAlena()
+                      : null,
+                ),
+              ),
+              TextButton.icon(
+                key: const Key('player-playlists'),
+                onPressed: enabled ? onEdit : null,
+                icon: const Icon(Icons.playlist_add_check_rounded, size: 20),
+                label: const Text('Плейлисты'),
+              ),
+              if (playlists.isNotEmpty)
+                TextButton.icon(
+                  key: const Key('player-open-playlist'),
+                  onPressed: onOpen,
+                  icon: const Icon(Icons.playlist_play_rounded, size: 20),
+                  label: const Text('Посмотреть плейлист'),
+                ),
+            ],
+          ),
+          if (line != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                line,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

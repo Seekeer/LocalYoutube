@@ -21,6 +21,9 @@ import '../../catalog/presentation/catalog_controller.dart';
 import '../../downloads/domain/download_models.dart';
 import '../../downloads/domain/download_service.dart';
 import '../../player/presentation/player_navigation_result.dart';
+import '../../playlists/data/playlists_api.dart';
+import '../../playlists/domain/playlist_models.dart';
+import '../../playlists/presentation/video_playlists_sheet.dart';
 
 final AutoDisposeStreamProvider<Map<int, DownloadItem>>
     _catalogDownloadsByVideoIdProvider =
@@ -118,6 +121,22 @@ final AutoDisposeFutureProvider<Map<int, String>>
         .listThumbnailPaths();
   } catch (_) {
     return const <int, String>{};
+  }
+});
+
+/// Server playlists of the listed videos by video id, read in one request;
+/// keyed by the comma-separated ids so a new list asks again.
+final AutoDisposeFutureProviderFamily<Map<int, List<PlaylistInfo>>, String>
+    _catalogMembershipsProvider = FutureProvider.autoDispose
+        .family<Map<int, List<PlaylistInfo>>, String>(
+            (Ref ref, String key) async {
+  final List<int> ids = key.isEmpty
+      ? const <int>[]
+      : key.split(',').map(int.parse).toList(growable: false);
+  try {
+    return await ref.read(playlistsApiProvider).forVideos(ids);
+  } catch (_) {
+    return const <int, List<PlaylistInfo>>{};
   }
 });
 
@@ -298,6 +317,11 @@ class _HomePageState extends ConsumerState<HomePage> {
     final List<CatalogItem> visibleItems = _buildVisibleItems(
       state: state,
     );
+    final String membershipKey = _membershipKey(state, visibleItems, isOffline);
+    final Map<int, List<PlaylistInfo>> memberships = membershipKey.isEmpty
+        ? const <int, List<PlaylistInfo>>{}
+        : ref.watch(_catalogMembershipsProvider(membershipKey)).valueOrNull ??
+            const <int, List<PlaylistInfo>>{};
 
     if (state.isLoading && visibleItems.isEmpty) {
       return ListView(
@@ -381,6 +405,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                 ),
                 durationLabel: _formatCatalogDuration(item.raw),
                 secondaryLine: _playlistMarker(
+                  memberships[item.id],
                   state.playlistAssignments[item.id],
                 ),
                 accentLine: watchProgressLabel(
@@ -399,6 +424,15 @@ class _HomePageState extends ConsumerState<HomePage> {
                         onDownload: () => _queueDownload(context, item),
                         onExportToJellyfin: () =>
                             unawaited(_exportToJellyfin(context, item)),
+                        isInWatchWithAlena: _isInWatchWithAlena(
+                          memberships[item.id],
+                        ),
+                        onWatchWithAlena: () => unawaited(
+                          _addToWatchWithAlena(context, item, membershipKey),
+                        ),
+                        onPlaylists: () => unawaited(
+                          _showPlaylists(context, item, membershipKey),
+                        ),
                         onDeleteLocal: () => unawaited(
                           _deleteFromDownloads(
                             context,
@@ -446,9 +480,16 @@ class _HomePageState extends ConsumerState<HomePage> {
                     ? null
                     : _buildLandscapeSubtitle(
                         item,
-                        state.playlistAssignments[item.id],
+                        _playlistMarker(
+                          memberships[item.id],
+                          state.playlistAssignments[item.id],
+                        ),
                       ),
-                onTap: () => unawaited(_openPlayer(context, item)),
+                onTap: () => unawaited(
+                  state.section == CatalogSection.playlists
+                      ? _openPlaylist(context, item.id)
+                      : _openPlayer(context, item),
+                ),
                 trailing: thumbnailUrl == null
                     ? const Icon(Icons.chevron_right_rounded)
                     : isPortrait || !canDownload
@@ -563,9 +604,89 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
   }
 
-  String? _playlistMarker(String? playlistName) {
-    final String name = (playlistName ?? '').trim();
+  /// «В 2 плейлистах: …» from the server, or the playlist the video was just
+  /// added to on this phone while the server's answer is not in yet.
+  String? _playlistMarker(
+    List<PlaylistInfo>? playlists,
+    String? justAddedTo,
+  ) {
+    final String? line = membershipLine(playlists ?? const <PlaylistInfo>[]);
+    if (line != null) {
+      return line;
+    }
+    final String name = (justAddedTo ?? '').trim();
     return name.isEmpty ? null : 'В плейлисте «$name»';
+  }
+
+  String _membershipKey(
+    CatalogState state,
+    List<CatalogItem> items,
+    bool isOffline,
+  ) {
+    if (isOffline || !_isVideoSection(state.section)) {
+      return '';
+    }
+    return items
+        .take(200)
+        .map((CatalogItem item) => item.id)
+        .where((int id) => id > 0)
+        .join(',');
+  }
+
+  bool _isInWatchWithAlena(List<PlaylistInfo>? playlists) =>
+      (playlists ?? const <PlaylistInfo>[])
+          .any((PlaylistInfo playlist) => playlist.isWatchWithAlena);
+
+  /// The row's own action: straight into «Смотреть с Алёной», never twice.
+  Future<void> _addToWatchWithAlena(
+    BuildContext context,
+    CatalogItem item,
+    String membershipKey,
+  ) async {
+    String message;
+    try {
+      final PlaylistChange change =
+          await ref.read(playlistsApiProvider).addToWatchWithAlena(item.id);
+      message = change.changed
+          ? 'Добавлено в «$watchWithAlenaName»'
+          : 'Уже в «$watchWithAlenaName»';
+    } catch (_) {
+      message = 'Не удалось добавить в «$watchWithAlenaName»';
+    }
+    if (membershipKey.isNotEmpty) {
+      ref.invalidate(_catalogMembershipsProvider(membershipKey));
+    }
+    if (!context.mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _showPlaylists(
+    BuildContext context,
+    CatalogItem item,
+    String membershipKey,
+  ) async {
+    await showVideoPlaylistsSheet(
+      context: context,
+      videoId: item.id,
+      onOpenPlaylist: (PlaylistInfo playlist) =>
+          unawaited(_openPlaylist(context, playlist.id)),
+    );
+    if (membershipKey.isNotEmpty) {
+      ref.invalidate(_catalogMembershipsProvider(membershipKey));
+    }
+  }
+
+  /// Opens a playlist's page; playback starts only from there.
+  Future<void> _openPlaylist(BuildContext context, int playlistId) async {
+    await context.push<void>('${AppRoutes.playlist}/$playlistId');
+    if (mounted &&
+        ref.read(catalogControllerProvider).section ==
+            CatalogSection.playlists) {
+      unawaited(ref.read(catalogControllerProvider.notifier).refresh());
+    }
   }
 
   Future<void> _downloadTopN(BuildContext context, {required int count}) async {
@@ -689,9 +810,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Widget? _buildLandscapeSubtitle(CatalogItem item, String? playlistName) {
+  Widget? _buildLandscapeSubtitle(CatalogItem item, String? marker) {
     final String description = item.description.trim();
-    if (playlistName == null || playlistName.trim().isEmpty) {
+    if (marker == null || marker.trim().isEmpty) {
       if (description.isEmpty) {
         return null;
       }
@@ -701,7 +822,6 @@ class _HomePageState extends ConsumerState<HomePage> {
         overflow: TextOverflow.ellipsis,
       );
     }
-    final String marker = 'В плейлисте «${playlistName.trim()}»';
     if (description.isEmpty) {
       return Text(
         marker,
@@ -1128,6 +1248,9 @@ class _RowMenu extends StatelessWidget {
     required this.remoteActionsEnabled,
     required this.onDownload,
     required this.onExportToJellyfin,
+    required this.isInWatchWithAlena,
+    required this.onWatchWithAlena,
+    required this.onPlaylists,
     required this.onDeleteLocal,
     required this.onDeleteEverywhere,
   });
@@ -1136,6 +1259,9 @@ class _RowMenu extends StatelessWidget {
   final bool remoteActionsEnabled;
   final VoidCallback onDownload;
   final VoidCallback onExportToJellyfin;
+  final bool isInWatchWithAlena;
+  final VoidCallback onWatchWithAlena;
+  final VoidCallback onPlaylists;
   final VoidCallback onDeleteLocal;
   final VoidCallback onDeleteEverywhere;
 
@@ -1151,6 +1277,32 @@ class _RowMenu extends StatelessWidget {
       ),
       onSelected: (VoidCallback action) => action(),
       itemBuilder: (BuildContext context) => <PopupMenuEntry<VoidCallback>>[
+        PopupMenuItem<VoidCallback>(
+          key: const Key('row-watch-with-alena'),
+          value: onWatchWithAlena,
+          enabled: remoteActionsEnabled && !isInWatchWithAlena,
+          child: ListTile(
+            leading: Icon(
+              isInWatchWithAlena
+                  ? Icons.favorite_rounded
+                  : Icons.favorite_border_rounded,
+            ),
+            title: Text(
+              isInWatchWithAlena
+                  ? 'Уже в «$watchWithAlenaName»'
+                  : 'В «$watchWithAlenaName»',
+            ),
+          ),
+        ),
+        PopupMenuItem<VoidCallback>(
+          key: const Key('row-playlists'),
+          value: onPlaylists,
+          enabled: remoteActionsEnabled,
+          child: const ListTile(
+            leading: Icon(Icons.playlist_add_check_rounded),
+            title: Text('Плейлисты…'),
+          ),
+        ),
         if (!isDownloaded)
           PopupMenuItem<VoidCallback>(
             value: onDownload,
