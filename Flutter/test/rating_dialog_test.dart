@@ -7,6 +7,9 @@ Future<void> _open(
   WidgetTester tester, {
   required Future<void> Function(RatingDialogResult result) onSave,
   Future<VideoNotes?>? current,
+  Future<void> Function()? onDeleteDownload,
+  Future<void> Function()? onDeleteFromServer,
+  bool isDownloaded = false,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -19,6 +22,9 @@ Future<void> _open(
                 title: 'Лекция',
                 current: current,
                 onSave: onSave,
+                onDeleteDownload: onDeleteDownload,
+                onDeleteFromServer: onDeleteFromServer,
+                isDownloaded: isDownloaded,
               ),
             ),
             child: const Text('open'),
@@ -105,6 +111,183 @@ void main() {
       isTrue,
     );
     expect(find.text('Старое'), findsNothing);
+  });
+
+  testWidgets('✕ closes with nothing saved, even after a change',
+      (WidgetTester tester) async {
+    int saves = 0;
+    await _open(tester, onSave: (_) async => saves++);
+
+    // Without delete callbacks, the title holds ✕ only; «Пропустить» is gone.
+    expect(find.byKey(RatingDialog.deleteDownloadKey), findsNothing);
+    expect(find.byKey(RatingDialog.deleteFromServerKey), findsNothing);
+    expect(find.text('Пропустить'), findsNothing);
+    expect(find.byTooltip('Закрыть'), findsOneWidget);
+
+    await tester.tap(find.byKey(RatingDialog.scoreKey(4)));
+    await tester.pump();
+    await tester.tap(find.byKey(RatingDialog.closeKey));
+    await tester.pumpAndSettle();
+
+    expect(saves, 0);
+    expect(find.byType(RatingDialog), findsNothing);
+  });
+
+  testWidgets('«Удалить скачанное» saves the change first, then deletes and closes',
+      (WidgetTester tester) async {
+    final List<String> calls = <String>[];
+    await _open(
+      tester,
+      onSave: (RatingDialogResult result) async =>
+          calls.add('save ${result.rating}'),
+      onDeleteDownload: () async => calls.add('delete download'),
+      onDeleteFromServer: () async => calls.add('delete server'),
+      isDownloaded: true,
+    );
+
+    expect(find.byTooltip('Удалить скачанное'), findsOneWidget);
+    expect(find.byTooltip('Удалить с сервера'), findsOneWidget);
+    final ThemeData theme =
+        Theme.of(tester.element(find.byType(RatingDialog)));
+    expect(
+      tester.widget<IconButton>(find.byKey(RatingDialog.deleteDownloadKey)).color,
+      theme.colorScheme.error,
+    );
+
+    await tester.tap(find.byKey(RatingDialog.scoreKey(7)));
+    await tester.pump();
+    await tester.tap(find.byKey(RatingDialog.deleteDownloadKey));
+    await tester.pumpAndSettle();
+
+    expect(calls, <String>['save 7', 'delete download']);
+    expect(find.byType(RatingDialog), findsNothing);
+  });
+
+  testWidgets('an unchanged Rating is not saved before a delete',
+      (WidgetTester tester) async {
+    final List<String> calls = <String>[];
+    await _open(
+      tester,
+      onSave: (_) async => calls.add('save'),
+      onDeleteDownload: () async => calls.add('delete download'),
+    );
+
+    await tester.tap(find.byKey(RatingDialog.deleteDownloadKey));
+    await tester.pumpAndSettle();
+
+    expect(calls, <String>['delete download']);
+  });
+
+  testWidgets('«Удалить с сервера» asks first; cancelling keeps the Rating dialog',
+      (WidgetTester tester) async {
+    final List<String> calls = <String>[];
+    await _open(
+      tester,
+      onSave: (RatingDialogResult result) async =>
+          calls.add('save ${result.review}'),
+      onDeleteFromServer: () async => calls.add('delete server'),
+    );
+
+    // Not downloaded: only the server delete is offered.
+    expect(find.byKey(RatingDialog.deleteDownloadKey), findsNothing);
+
+    await tester.enterText(find.byKey(RatingDialog.reviewFieldKey), 'Хорошо');
+    await tester.pump();
+    await tester.tap(find.byKey(RatingDialog.deleteFromServerKey));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Удалить видео с сервера?'), findsOneWidget);
+    expect(
+      find.text('Видео исчезнет из библиотеки на всех устройствах.'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    expect(calls, isEmpty);
+    expect(find.byType(RatingDialog), findsOneWidget);
+    expect(find.text('Хорошо'), findsOneWidget);
+
+    await tester.tap(find.byKey(RatingDialog.deleteFromServerKey));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(RatingDialog.deleteFromServerConfirmKey));
+    await tester.pumpAndSettle();
+
+    expect(calls, <String>['save Хорошо', 'delete server']);
+    expect(find.byType(RatingDialog), findsNothing);
+  });
+
+  testWidgets('the server delete warns that the downloaded copy goes too',
+      (WidgetTester tester) async {
+    await _open(
+      tester,
+      onSave: (_) async {},
+      onDeleteDownload: () async {},
+      onDeleteFromServer: () async {},
+      isDownloaded: true,
+    );
+
+    await tester.tap(find.byKey(RatingDialog.deleteFromServerKey));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text(
+        'Видео исчезнет из библиотеки на всех устройствах. '
+        'Скачанная копия тоже будет удалена.',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a failed delete stays open with the reason and does not save twice',
+      (WidgetTester tester) async {
+    int saves = 0;
+    int deletes = 0;
+    await _open(
+      tester,
+      onSave: (_) async => saves++,
+      onDeleteDownload: () async {
+        deletes++;
+        if (deletes == 1) {
+          throw const RatingDialogDeleteFailure('Файл занят.');
+        }
+      },
+    );
+
+    await tester.tap(find.byKey(RatingDialog.scoreKey(5)));
+    await tester.pump();
+    await tester.tap(find.byKey(RatingDialog.deleteDownloadKey));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(RatingDialog), findsOneWidget);
+    expect(find.text('Файл занят.'), findsOneWidget);
+    expect(saves, 1);
+
+    await tester.tap(find.byKey(RatingDialog.deleteDownloadKey));
+    await tester.pumpAndSettle();
+    expect(saves, 1);
+    expect(deletes, 2);
+    expect(find.byType(RatingDialog), findsNothing);
+  });
+
+  testWidgets('a failed save before a delete deletes nothing',
+      (WidgetTester tester) async {
+    int deletes = 0;
+    await _open(
+      tester,
+      onSave: (_) async =>
+          throw const NotesFailure('Нет связи с сервером.', offline: true),
+      onDeleteDownload: () async => deletes++,
+    );
+
+    await tester.tap(find.byKey(RatingDialog.scoreKey(2)));
+    await tester.pump();
+    await tester.tap(find.byKey(RatingDialog.deleteDownloadKey));
+    await tester.pumpAndSettle();
+
+    expect(deletes, 0);
+    expect(find.byType(RatingDialog), findsOneWidget);
+    expect(find.text('Нет связи с сервером.'), findsOneWidget);
   });
 
   test('a Rating is read from the server only inside the scale', () {

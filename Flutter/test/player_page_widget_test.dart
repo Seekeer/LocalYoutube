@@ -9,6 +9,7 @@ import 'package:localtube_flutter/app/bootstrap/bootstrap_providers.dart';
 import 'package:localtube_flutter/app/router/auth_notifier.dart';
 import 'package:localtube_flutter/core/config/app_config.dart';
 import 'package:localtube_flutter/core/db/app_database.dart';
+import 'package:localtube_flutter/core/errors/failure.dart';
 import 'package:localtube_flutter/core/network/network_status.dart';
 import 'package:localtube_flutter/features/bookmarks/domain/bookmark_models.dart';
 import 'package:localtube_flutter/features/app_updates/apk_update_controller.dart';
@@ -18,6 +19,7 @@ import 'package:localtube_flutter/features/cast/domain/cast_session_models.dart'
 import 'package:localtube_flutter/features/cast/presentation/cast_controller.dart';
 import 'package:localtube_flutter/features/cast/presentation/cast_entry_point.dart';
 import 'package:localtube_flutter/features/cast/presentation/remote_control_mode_view.dart';
+import 'package:localtube_flutter/features/catalog/data/catalog_repository.dart';
 import 'package:localtube_flutter/features/catalog/data/local_video_metadata_repository.dart';
 import 'package:localtube_flutter/features/catalog/domain/catalog_models.dart';
 import 'package:localtube_flutter/features/downloads/data/local_downloads_repository.dart';
@@ -32,6 +34,7 @@ import 'package:localtube_flutter/features/player/domain/usecases/extract_timest
 import 'package:localtube_flutter/features/player/domain/usecases/jump_to_nearest_timestamp_use_case.dart';
 import 'package:localtube_flutter/features/player/presentation/player_page.dart';
 import 'package:localtube_flutter/features/player/presentation/player_controller.dart';
+import 'package:localtube_flutter/features/player/presentation/player_navigation_result.dart';
 import 'package:localtube_flutter/features/player/presentation/player_volume_control.dart';
 import 'package:localtube_flutter/features/player/presentation/player_window_fullscreen.dart';
 import 'package:localtube_flutter/features/sync/domain/sync_models.dart';
@@ -263,6 +266,9 @@ class RecordingNotesRepository extends NotesRepository {
   final List<int?> savedRatings = <int?>[];
   final List<String> savedReviews = <String>[];
 
+  /// Saves and deletes in the order they happened, shared with [RecordingCatalogRepository].
+  final List<String> events = <String>[];
+
   @override
   void prefetchPostViewing(int videoId) {}
 
@@ -283,6 +289,7 @@ class RecordingNotesRepository extends NotesRepository {
   @override
   Future<void> saveRating(int videoId, int? rating) async {
     savedRatings.add(rating);
+    events.add('save rating $rating');
   }
 
   @override
@@ -293,6 +300,7 @@ class RecordingNotesRepository extends NotesRepository {
     String title = '',
   }) async {
     savedReviews.add(text);
+    events.add('save review $text');
     return true;
   }
 }
@@ -301,6 +309,41 @@ class RecordingNotesRepository extends NotesRepository {
 class NothingDownloaded extends Fake implements LocalDownloadsRepository {
   @override
   Future<DownloadItem?> findByVideoId(int videoId) async => null;
+}
+
+/// Every video is downloaded to the device, so deleting the copy is offered.
+class EverythingDownloaded extends Fake implements LocalDownloadsRepository {
+  @override
+  Future<DownloadItem?> findByVideoId(int videoId) async => DownloadItem(
+        videoId: videoId,
+        status: DownloadStatus.completed,
+        progress: 1,
+        remoteUrl: '/api/files/getFileById?fileId=$videoId',
+        queuedAt: DateTime(2026),
+        updatedAt: DateTime(2026),
+      );
+}
+
+/// Deletes that only write down what was asked, into [events].
+class RecordingCatalogRepository extends Fake implements CatalogRepository {
+  RecordingCatalogRepository(this.events, {this.serverFailure});
+
+  final List<String> events;
+
+  /// What deleting from the server answers with; null deletes it.
+  Failure? serverFailure;
+
+  @override
+  Future<Failure?> deleteLocal(int videoId) async {
+    events.add('delete local $videoId');
+    return null;
+  }
+
+  @override
+  Future<Failure?> deleteServer(int videoId) async {
+    events.add('delete server $videoId');
+    return serverFailure;
+  }
 }
 
 Widget buildPlayerPage({
@@ -312,6 +355,7 @@ Widget buildPlayerPage({
   MockCastController? castController,
   List<Override> extraOverrides = const <Override>[],
   bool openedFromHome = false,
+  ValueChanged<Object?>? onPlayerClosed,
 }) {
   final int parsedVideoId = int.parse(videoId);
   const String description = '00:10 Intro\n00:40 Chapter 2';
@@ -348,15 +392,19 @@ Widget buildPlayerPage({
               builder: (BuildContext context) => Scaffold(
                 body: Center(
                   child: TextButton(
-                    onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => PlayerPage(
-                          videoId: videoId,
-                          videoTitle: 'Лекция',
-                          videoDescription: description,
+                    onPressed: () async {
+                      final Object? result =
+                          await Navigator.of(context).push<Object?>(
+                        MaterialPageRoute<Object?>(
+                          builder: (_) => PlayerPage(
+                            videoId: videoId,
+                            videoTitle: 'Лекция',
+                            videoDescription: description,
+                          ),
                         ),
-                      ),
-                    ),
+                      );
+                      onPlayerClosed?.call(result);
+                    },
                     child: const Text('Open player'),
                   ),
                 ),
@@ -371,10 +419,16 @@ Widget buildPlayerPage({
 }
 
 /// A player page opened from a home screen, so finishing can close it.
+///
+/// [downloaded] puts the video on the device; deletes go to [catalog], or to one that records into
+/// the notes' events; what the player closed with goes to [onPlayerClosed].
 Future<RecordingNotesRepository> openPlayerFromHome(
   WidgetTester tester,
   MockPlayerController controller, {
   VideoNotes? currentNotes,
+  bool downloaded = false,
+  RecordingCatalogRepository? catalog,
+  ValueChanged<Object?>? onPlayerClosed,
 }) async {
   final RecordingNotesRepository notes =
       RecordingNotesRepository(current: currentNotes);
@@ -383,9 +437,17 @@ Future<RecordingNotesRepository> openPlayerFromHome(
       videoId: '42',
       controller: controller,
       openedFromHome: true,
+      onPlayerClosed: onPlayerClosed,
       extraOverrides: <Override>[
         notesRepositoryProvider.overrideWithValue(notes),
-        localDownloadsRepositoryProvider.overrideWithValue(NothingDownloaded()),
+        localDownloadsRepositoryProvider.overrideWithValue(
+          downloaded
+              ? EverythingDownloaded()
+              : NothingDownloaded() as LocalDownloadsRepository,
+        ),
+        catalogRepositoryProvider.overrideWithValue(
+          catalog ?? RecordingCatalogRepository(notes.events),
+        ),
       ],
     ),
   );
@@ -1570,8 +1632,9 @@ void main() {
   );
 
   testWidgets(
-      'Завершить просмотр marks the video, asks for a Rating and about deleting, '
-      'then closes the player', (WidgetTester tester) async {
+      'Завершить просмотр marks the video, asks for a Rating, '
+      'then closes the player without asking about deleting',
+      (WidgetTester tester) async {
     final MockPlayerController controller = buildLocalPlayer();
     final RecordingNotesRepository notes =
         await openPlayerFromHome(tester, controller);
@@ -1592,18 +1655,13 @@ void main() {
 
     expect(notes.savedRatings, <int?>[8]);
     expect(notes.savedReviews, <String>['Про реакторы']);
-    expect(find.text('Удалить файл?'), findsOneWidget);
-    // Finishing is not watching again, so the delete dialog offers no restart.
-    expect(find.text('С начала'), findsNothing);
-
-    await tester.tap(find.text('Нет'));
-    await tester.pumpAndSettle();
-
+    // Deleting is offered in the Rating dialog itself, so no second dialog follows.
+    expect(find.text('Удалить файл?'), findsNothing);
     expect(find.byType(PlayerPage), findsNothing);
     expect(find.text('Open player'), findsOneWidget);
   });
 
-  testWidgets('a skipped Rating saves nothing and the player still closes',
+  testWidgets('✕ closes the Rating unsaved and the player with it',
       (WidgetTester tester) async {
     final MockPlayerController controller = buildLocalPlayer();
     final RecordingNotesRepository notes = await openPlayerFromHome(
@@ -1623,14 +1681,15 @@ void main() {
     );
     expect(find.text('Было'), findsOneWidget);
 
-    await tester.tap(find.byKey(RatingDialog.skipKey));
+    // A change that is not saved is lost on ✕.
+    await tester.tap(find.byKey(RatingDialog.scoreKey(9)));
+    await tester.pump();
+    await tester.tap(find.byKey(RatingDialog.closeKey));
     await tester.pumpAndSettle();
     expect(notes.savedRatings, isEmpty);
     expect(notes.savedReviews, isEmpty);
-
-    // Dismissing the delete dialog ends the viewing too.
-    await tester.tapAt(const Offset(4, 4));
-    await tester.pumpAndSettle();
+    expect(notes.events, isEmpty);
+    expect(find.text('Удалить файл?'), findsNothing);
     expect(find.byType(PlayerPage), findsNothing);
   });
 
@@ -1654,6 +1713,139 @@ void main() {
 
     expect(notes.savedRatings, <int?>[null]);
     expect(notes.savedReviews, <String>['']);
+  });
+
+  testWidgets(
+      'a video not on the device offers only the server delete, asks first, '
+      'saves the Rating and closes the player', (WidgetTester tester) async {
+    final MockPlayerController controller = buildLocalPlayer();
+    Object? closedWith;
+    final RecordingNotesRepository notes = await openPlayerFromHome(
+      tester,
+      controller,
+      onPlayerClosed: (Object? result) => closedWith = result,
+    );
+    await tester.ensureVisible(find.byKey(finishViewingButtonKey));
+    await tester.tap(find.byKey(finishViewingButtonKey));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(RatingDialog.deleteDownloadKey), findsNothing);
+    expect(find.byTooltip('Удалить с сервера'), findsOneWidget);
+
+    await tester.tap(find.byKey(RatingDialog.scoreKey(4)));
+    await tester.pump();
+    await tester.tap(find.byKey(RatingDialog.deleteFromServerKey));
+    await tester.pumpAndSettle();
+    expect(find.text('Удалить видео с сервера?'), findsOneWidget);
+    expect(
+      find.text('Видео исчезнет из библиотеки на всех устройствах.'),
+      findsOneWidget,
+    );
+
+    // Cancelling keeps the Rating dialog and deletes nothing.
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    expect(find.text('Оцените видео'), findsOneWidget);
+    expect(notes.events, isEmpty);
+
+    await tester.tap(find.byKey(RatingDialog.deleteFromServerKey));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(RatingDialog.deleteFromServerConfirmKey));
+    await tester.pumpAndSettle();
+
+    expect(notes.events, <String>['save rating 4', 'delete server 42']);
+    expect(find.text('Удалить файл?'), findsNothing);
+    expect(find.byType(PlayerPage), findsNothing);
+    expect(closedWith, PlayerNavigationResult.deletedServer);
+  });
+
+  testWidgets('a downloaded video can drop its copy from the Rating dialog',
+      (WidgetTester tester) async {
+    final MockPlayerController controller = buildLocalPlayer();
+    Object? closedWith;
+    final RecordingNotesRepository notes = await openPlayerFromHome(
+      tester,
+      controller,
+      downloaded: true,
+      onPlayerClosed: (Object? result) => closedWith = result,
+    );
+    await tester.ensureVisible(find.byKey(finishViewingButtonKey));
+    await tester.tap(find.byKey(finishViewingButtonKey));
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('Удалить скачанное'), findsOneWidget);
+
+    await tester.enterText(find.byKey(RatingDialog.reviewFieldKey), 'Пересмотрю');
+    await tester.pump();
+    await tester.tap(find.byKey(RatingDialog.deleteDownloadKey));
+    await tester.pumpAndSettle();
+
+    expect(notes.events, <String>['save review Пересмотрю', 'delete local 42']);
+    expect(find.text('Удалить файл?'), findsNothing);
+    expect(find.byType(PlayerPage), findsNothing);
+    expect(closedWith, PlayerNavigationResult.deletedLocal);
+  });
+
+  testWidgets(
+      'the server delete of a downloaded video warns about the copy and deletes both',
+      (WidgetTester tester) async {
+    final MockPlayerController controller = buildLocalPlayer();
+    Object? closedWith;
+    final RecordingNotesRepository notes = await openPlayerFromHome(
+      tester,
+      controller,
+      downloaded: true,
+      onPlayerClosed: (Object? result) => closedWith = result,
+    );
+    await tester.ensureVisible(find.byKey(finishViewingButtonKey));
+    await tester.tap(find.byKey(finishViewingButtonKey));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(RatingDialog.deleteFromServerKey));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Видео исчезнет из библиотеки на всех устройствах. '
+        'Скачанная копия тоже будет удалена.',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(RatingDialog.deleteFromServerConfirmKey));
+    await tester.pumpAndSettle();
+
+    // Nothing was changed, so nothing is saved before the delete.
+    expect(notes.events, <String>['delete server 42', 'delete local 42']);
+    expect(find.byType(PlayerPage), findsNothing);
+    expect(closedWith, PlayerNavigationResult.deletedEverywhere);
+  });
+
+  testWidgets('a failed delete keeps the Rating dialog open with the reason',
+      (WidgetTester tester) async {
+    final MockPlayerController controller = buildLocalPlayer();
+    final List<String> events = <String>[];
+    final RecordingCatalogRepository catalog = RecordingCatalogRepository(
+      events,
+      serverFailure: const NetworkFailure('Сервер недоступен'),
+    );
+    await openPlayerFromHome(tester, controller, catalog: catalog);
+    await tester.ensureVisible(find.byKey(finishViewingButtonKey));
+    await tester.tap(find.byKey(finishViewingButtonKey));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(RatingDialog.deleteFromServerKey));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(RatingDialog.deleteFromServerConfirmKey));
+    await tester.pumpAndSettle();
+
+    expect(events, <String>['delete server 42']);
+    expect(find.text('Оцените видео'), findsOneWidget);
+    expect(find.text('Сервер недоступен'), findsOneWidget);
+    expect(find.byType(PlayerPage), findsOneWidget);
+
+    // Closing after the failure still ends the viewing.
+    await tester.tap(find.byKey(RatingDialog.closeKey));
+    await tester.pumpAndSettle();
+    expect(find.byType(PlayerPage), findsNothing);
   });
 
   testWidgets('Завершить просмотр in fullscreen leaves it and finishes on the page',
@@ -1686,9 +1878,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(notes.savedRatings, <int?>[10]);
     expect(notes.savedReviews, isEmpty);
-
-    await tester.tap(find.text('Нет'));
-    await tester.pumpAndSettle();
+    expect(find.text('Удалить файл?'), findsNothing);
     expect(find.byType(PlayerPage), findsNothing);
   });
 
