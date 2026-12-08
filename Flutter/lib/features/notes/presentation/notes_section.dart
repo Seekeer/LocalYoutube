@@ -73,12 +73,15 @@ class _NotesSectionState extends ConsumerState<NotesSection> {
 }
 
 /// Opens the «Заметки» content as the post-viewing menu. «Позже» closes it.
-Future<void> showPostViewingNotes({
+enum PostViewingAction { deleteLocal, deleteEverywhere }
+
+Future<PostViewingAction?> showPostViewingNotes({
   required BuildContext context,
   required int videoId,
   String title = '',
+  required bool canDeleteLocal,
 }) {
-  return showModalBottomSheet<void>(
+  return showModalBottomSheet<PostViewingAction>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
@@ -90,33 +93,65 @@ Future<void> showPostViewingNotes({
         minChildSize: 0.4,
         maxChildSize: 0.95,
         builder: (BuildContext context, ScrollController scrollController) {
-          return SingleChildScrollView(
-            controller: scrollController,
-            padding: EdgeInsets.fromLTRB(
-              16,
-              0,
-              16,
-              16 + MediaQuery.of(context).viewInsets.bottom,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Text(
-                  'Заметки',
-                  style: Theme.of(context).textTheme.titleLarge,
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    Text(
+                        'Заметки',
+                        style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    TextButton.icon(
+                      label: const Text('Локально'),
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: canDeleteLocal
+                          ? () => Navigator.of(sheetContext).pop(PostViewingAction.deleteLocal)
+                          : null,
+                    ),
+                    TextButton.icon(
+                      label: const Text('Полностью удалить'),
+                      icon: const Icon(Icons.delete_forever),
+                      onPressed: () => Navigator.of(sheetContext).pop(PostViewingAction.deleteEverywhere),
+                    ),
+                    IconButton(
+                      tooltip: 'Закрыть заметки',
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.of(sheetContext).pop(),
+                    ),
+                  ],
                 ),
-                if (title.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4, bottom: 8),
-                    child: Text(title, maxLines: 2),
+              ),
+              Expanded(
+                child: SingleChildScrollView(
+                  controller: scrollController,
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    0,
+                    16,
+                    16 + MediaQuery.of(context).viewInsets.bottom,
                   ),
-                NotesContent(
-                  videoId: videoId,
-                  title: title,
-                  onClose: () => Navigator.of(sheetContext).pop(),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      if (title.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4, bottom: 8),
+                          child: Text(title, maxLines: 2),
+                        ),
+                      NotesContent(
+                        videoId: videoId,
+                        title: title,
+                        onClose: () => Navigator.of(sheetContext).pop(),
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
+              ),
+            ],
           );
         },
       );

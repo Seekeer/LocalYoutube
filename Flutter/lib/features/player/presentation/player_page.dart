@@ -1547,14 +1547,24 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       return;
     }
     if (showNotes) {
-      await showPostViewingNotes(
+      final DownloadItem? download = await ref
+          .read(localDownloadsRepositoryProvider)
+          .findByVideoId(videoId);
+      if (!mounted || _isFullscreenOpen) return;
+      final PostViewingAction? action = await showPostViewingNotes(
         context: context,
         videoId: videoId,
         title: (widget.videoTitle ?? '').trim(),
+        canDeleteLocal: download?.status == DownloadStatus.completed,
       );
-      if (!mounted || _isFullscreenOpen) {
-        return;
-      }
+      if (!mounted || _isFullscreenOpen || action == null) return;
+      await _runDeleteAction(
+        videoId: videoId, controller: controller,
+        action: action == PostViewingAction.deleteLocal
+            ? _PlayerDeleteAction.localOnly
+            : _PlayerDeleteAction.everywhere,
+      );
+      return;
     }
     await _startDeleteFlow(
       videoId: videoId,
@@ -2707,14 +2717,24 @@ class _FullscreenPlayerViewState extends ConsumerState<_FullscreenPlayerView> {
       return;
     }
     if (showNotes) {
-      await showPostViewingNotes(
+      final DownloadItem? download = await ref
+          .read(localDownloadsRepositoryProvider)
+          .findByVideoId(widget.videoId);
+      if (!mounted) return;
+      final PostViewingAction? action = await showPostViewingNotes(
         context: context,
         videoId: widget.videoId,
         title: (widget.videoTitle ?? '').trim(),
+        canDeleteLocal: download?.status == DownloadStatus.completed,
       );
-      if (!mounted) {
-        return;
-      }
+      if (!mounted || action == null) return;
+      await _runDeleteAction(
+        controller: controller,
+        action: action == PostViewingAction.deleteLocal
+            ? _PlayerDeleteAction.localOnly
+            : _PlayerDeleteAction.everywhere,
+      );
+      return;
     }
     await _startDeleteFlow(controller: controller, allowRestart: true);
   }

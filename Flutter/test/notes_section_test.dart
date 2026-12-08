@@ -145,6 +145,65 @@ Future<void> pumpNotes(WidgetTester tester, FakeNotesRepository repository,
 }
 
 void main() {
+  for (final PostViewingAction? choice in <PostViewingAction?>[
+    PostViewingAction.deleteLocal, PostViewingAction.deleteEverywhere, null,
+  ]) {
+  testWidgets('post-viewing header action $choice stays accessible after scrolling',
+      (WidgetTester tester) async {
+    final FakeNotesRepository repository = FakeNotesRepository(
+      NotesSnapshot(
+          notes: notes(), drafts: const <NoteDraft>[], offline: false),
+    );
+    PostViewingAction? selectedAction;
+    await tester.pumpWidget(ProviderScope(
+      overrides: <Override>[
+        notesRepositoryProvider.overrideWithValue(repository),
+        voiceRecorderProvider.overrideWithValue(_NoMicrophone()),
+      ],
+      child: MaterialApp(
+        home: Scaffold(
+          body: Builder(builder: (BuildContext context) {
+            return TextButton(
+              onPressed: () async {
+                selectedAction = await showPostViewingNotes(
+                  context: context,
+                  videoId: 7,
+                  canDeleteLocal: true,
+                  title: 'Досмотренное видео',
+                );
+              },
+              child: const Text('Окончание видео'),
+            );
+          }),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('Окончание видео'));
+    await tester.pumpAndSettle();
+    final Finder delete = find.byIcon(choice == PostViewingAction.deleteLocal
+        ? Icons.delete_outline
+        : choice == PostViewingAction.deleteEverywhere
+            ? Icons.delete_forever
+            : Icons.close);
+    expect(delete.hitTestable(), findsOneWidget);
+    final Finder sheet = find.byType(DraggableScrollableSheet);
+    final Offset headerPosition =
+        tester.getCenter(delete) - tester.getTopLeft(sheet);
+    await tester.drag(
+        find.byType(SingleChildScrollView), const Offset(0, -400));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(delete) - tester.getTopLeft(sheet), headerPosition);
+    expect(delete.hitTestable(), findsOneWidget);
+    expect(selectedAction, isNull);
+    await tester.tap(delete);
+    await tester.pumpAndSettle();
+    expect(find.byType(DraggableScrollableSheet), findsNothing);
+    expect(selectedAction, choice);
+    expect(tester.takeException(), isNull);
+  });
+
+  }
+
   testWidgets('the section is collapsed until opened and then shows notes',
       (WidgetTester tester) async {
     final FakeNotesRepository repository = FakeNotesRepository(
