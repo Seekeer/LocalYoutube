@@ -49,6 +49,12 @@ class CatalogRemoteDataSource {
     return _parsePlaylistId(response.data);
   }
 
+  Future<String?> loadSourceUrl(int videoId) async {
+    final Response<dynamic> response = await _dio.get<dynamic>('/files/$videoId');
+    final String url = (response.data['externalLink'] as String? ?? '').trim();
+    return url.isEmpty ? null : url;
+  }
+
   Future<void> deleteServerVideo(int videoId) async {
     await _dio.delete<dynamic>(
       '/files/$videoId',

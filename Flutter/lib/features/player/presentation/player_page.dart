@@ -1504,9 +1504,24 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   }
 
   Future<void> _shareVideo(int videoId) async {
-    final config = ref.read(appConfigProvider);
-    final baseUrl = config.apiBaseUrl.replaceFirst('https://api.', 'https://');
-    final url = '$baseUrl/#/player?videoId=$videoId';
+    String? url;
+    try {
+      url = await ref.read(catalogRemoteDataSourceProvider).loadSourceUrl(videoId);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Не удалось получить ссылку на источник')),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+    if (url == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Ссылка на источник отсутствует')),
+      );
+      return;
+    }
     await Clipboard.setData(ClipboardData(text: url));
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
