@@ -256,13 +256,16 @@ class MockLocalVideoMetadataRepository implements LocalVideoMetadataRepository {
 
 /// Notes that remember what the Rating dialog saved, without a server.
 class RecordingNotesRepository extends NotesRepository {
-  RecordingNotesRepository({this.current})
+  RecordingNotesRepository({this.current, this.postViewing = false})
       : super(
           api: NotesApi(Dio()),
           store: NotesLocalStore(AppDatabase(executor: NativeDatabase.memory())),
         );
 
   VideoNotes? current;
+
+  /// Whether the video is one that gets «Заметки» after a viewing.
+  final bool postViewing;
   final List<int?> savedRatings = <int?>[];
   final List<String> savedReviews = <String>[];
 
@@ -277,7 +280,10 @@ class RecordingNotesRepository extends NotesRepository {
     int videoId, {
     Duration timeout = const Duration(seconds: 3),
   }) async =>
-      false;
+      postViewing;
+
+  @override
+  Future<List<NoteTopic>> vocabulary() async => const <NoteTopic>[];
 
   @override
   Future<NotesSnapshot> load(int videoId) async => NotesSnapshot(
@@ -427,11 +433,12 @@ Future<RecordingNotesRepository> openPlayerFromHome(
   MockPlayerController controller, {
   VideoNotes? currentNotes,
   bool downloaded = false,
+  bool postViewing = false,
   RecordingCatalogRepository? catalog,
   ValueChanged<Object?>? onPlayerClosed,
 }) async {
   final RecordingNotesRepository notes =
-      RecordingNotesRepository(current: currentNotes);
+      RecordingNotesRepository(current: currentNotes, postViewing: postViewing);
   await tester.pumpWidget(
     buildPlayerPage(
       videoId: '42',
@@ -1880,6 +1887,112 @@ void main() {
     expect(notes.savedReviews, isEmpty);
     expect(find.text('Удалить файл?'), findsNothing);
     expect(find.byType(PlayerPage), findsNothing);
+  });
+
+  testWidgets(
+      'a video with notes that played to its end gets the same Rating dialog; '
+      '✕ leaves the player open and a delete closes it',
+      (WidgetTester tester) async {
+    final MockPlayerController controller = buildLocalPlayer();
+    Object? closedWith;
+    final RecordingNotesRepository notes = await openPlayerFromHome(
+      tester,
+      controller,
+      downloaded: true,
+      postViewing: true,
+      onPlayerClosed: (Object? result) => closedWith = result,
+    );
+
+    final Duration end = controller.state.duration;
+    controller.updatePosition(end);
+    await tester.pumpAndSettle();
+    expect(find.byType(RatingDialog), findsOneWidget);
+    expect(find.text('Темы'), findsOneWidget);
+    expect(find.text('Удалить файл?'), findsNothing);
+
+    await tester.tap(find.byKey(RatingDialog.closeKey));
+    await tester.pumpAndSettle();
+    expect(find.byType(PlayerPage), findsOneWidget);
+    expect(notes.events, isEmpty);
+
+    controller.updatePosition(Duration.zero);
+    await tester.pump();
+    controller.updatePosition(end);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(RatingDialog.scoreKey(5)));
+    await tester.pump();
+    await tester.tap(find.byKey(RatingDialog.deleteDownloadKey));
+    await tester.pumpAndSettle();
+    expect(notes.events, <String>['save rating 5', 'delete local 42']);
+    expect(find.byType(PlayerPage), findsNothing);
+    expect(closedWith, PlayerNavigationResult.deletedLocal);
+  });
+
+  testWidgets('a video with notes that ended in fullscreen is rated and deleted there',
+      (WidgetTester tester) async {
+    final MockPlayerController controller = buildLocalPlayer();
+    Object? closedWith;
+    final RecordingNotesRepository notes = await openPlayerFromHome(
+      tester,
+      controller,
+      postViewing: true,
+      onPlayerClosed: (Object? result) => closedWith = result,
+    );
+    await tester.ensureVisible(find.byTooltip('На весь экран'));
+    await tester.tap(find.byTooltip('На весь экран'));
+    await finishTransition(tester);
+
+    controller.updatePosition(controller.state.duration);
+    await finishTransition(tester);
+    await finishTransition(tester);
+    expect(find.byType(RatingDialog), findsOneWidget);
+    expect(find.text('Темы'), findsOneWidget);
+
+    await tester.tap(find.byKey(RatingDialog.deleteFromServerKey));
+    await finishTransition(tester);
+    await tester.tap(find.byKey(RatingDialog.deleteFromServerConfirmKey));
+    await finishTransition(tester);
+    await tester.pumpAndSettle();
+    expect(notes.events, <String>['delete server 42']);
+    expect(find.byType(PlayerPage), findsNothing);
+    expect(closedWith, PlayerNavigationResult.deletedServer);
+  });
+
+  testWidgets('a video with notes that ended under the screen lock is rated on unlock',
+      (WidgetTester tester) async {
+    final MockPlayerController controller = buildLocalPlayer();
+    await openPlayerFromHome(tester, controller, postViewing: true);
+    await tester.ensureVisible(find.byTooltip('На весь экран'));
+    await tester.tap(find.byTooltip('На весь экран'));
+    await finishTransition(tester);
+    final Offset center =
+        tester.getCenter(find.byKey(const Key('fullscreen-player-gesture-area')));
+    // A double tap brings the controls up.
+    await tester.tapAt(center);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(center);
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.byTooltip('Заблокировать экран'));
+    await finishTransition(tester);
+    controller.updatePosition(controller.state.duration);
+    await finishTransition(tester);
+    expect(find.byType(RatingDialog), findsNothing);
+
+    await tester.tap(find.byTooltip('Разблокировать экран'));
+    await finishTransition(tester);
+    await finishTransition(tester);
+    expect(find.byType(RatingDialog), findsOneWidget);
+    expect(find.text('Удалить файл?'), findsNothing);
+  });
+
+  testWidgets('other videos keep the usual choices at their end',
+      (WidgetTester tester) async {
+    final MockPlayerController controller = buildLocalPlayer();
+    await openPlayerFromHome(tester, controller);
+    controller.updatePosition(controller.state.duration);
+    await tester.pumpAndSettle();
+    expect(find.text('Удалить файл?'), findsOneWidget);
+    expect(find.byType(RatingDialog), findsNothing);
   });
 
   testWidgets('the volume control is on the page and in fullscreen',

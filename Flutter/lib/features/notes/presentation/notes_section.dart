@@ -72,115 +72,65 @@ class _NotesSectionState extends ConsumerState<NotesSection> {
   }
 }
 
-/// Opens the «Заметки» content as the post-viewing menu. «Позже» closes it.
-enum PostViewingAction { deleteLocal, deleteEverywhere }
-
-Future<PostViewingAction?> showPostViewingNotes({
-  required BuildContext context,
-  required int videoId,
-  String title = '',
-  required bool canDeleteLocal,
-}) {
-  return showModalBottomSheet<PostViewingAction>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    showDragHandle: true,
-    builder: (BuildContext sheetContext) {
-      return DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.85,
-        minChildSize: 0.4,
-        maxChildSize: 0.95,
-        builder: (BuildContext context, ScrollController scrollController) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: <Widget>[
-                    Text(
-                        'Заметки',
-                        style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                    TextButton.icon(
-                      label: const Text('Локально'),
-                      icon: const Icon(Icons.delete_outline),
-                      onPressed: canDeleteLocal
-                          ? () => Navigator.of(sheetContext).pop(PostViewingAction.deleteLocal)
-                          : null,
-                    ),
-                    TextButton.icon(
-                      label: const Text('Полностью удалить'),
-                      icon: const Icon(Icons.delete_forever),
-                      onPressed: () => Navigator.of(sheetContext).pop(PostViewingAction.deleteEverywhere),
-                    ),
-                    IconButton(
-                      tooltip: 'Закрыть заметки',
-                      icon: const Icon(Icons.close),
-                      onPressed: () => Navigator.of(sheetContext).pop(),
-                    ),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: SingleChildScrollView(
-                  controller: scrollController,
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    0,
-                    16,
-                    16 + MediaQuery.of(context).viewInsets.bottom,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      if (title.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4, bottom: 8),
-                          child: Text(title, maxLines: 2),
-                        ),
-                      NotesContent(
-                        videoId: videoId,
-                        title: title,
-                        onClose: () => Navigator.of(sheetContext).pop(),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
-      );
-    },
-  );
-}
-
 /// Topics, Review, Extended Description, Action and Video Query of one video.
+///
+/// [NotesContent.rating] is the same content inside the Rating dialog: the Rating and the Review come
+/// first, and one «Сохранить» of the dialog saves them and the Topics through
+/// [NotesContentState.saveChanges].
 class NotesContent extends ConsumerStatefulWidget {
   const NotesContent({
     super.key,
     required this.videoId,
     this.title = '',
     this.onPausePlayback,
-    this.onClose,
-  });
+  })  : inRatingDialog = false,
+        withNotes = true,
+        enabled = true,
+        onChanged = null,
+        onMessage = null;
+
+  const NotesContent.rating({
+    super.key,
+    required this.videoId,
+    this.title = '',
+    required this.withNotes,
+    required this.enabled,
+    required VoidCallback this.onChanged,
+    required void Function(String message) this.onMessage,
+  })  : inRatingDialog = true,
+        onPausePlayback = null;
 
   final int videoId;
   final String title;
   final Future<void> Function()? onPausePlayback;
 
-  /// Shown as «Позже» in the post-viewing menu.
-  final VoidCallback? onClose;
+  final bool inRatingDialog;
+
+  /// Whether more than the Rating and the Review is offered.
+  final bool withNotes;
+
+  /// False while the dialog saves or deletes.
+  final bool enabled;
+
+  /// Called when [NotesContentState.hasChanges] or [NotesContentState.isWorking] may have changed.
+  final VoidCallback? onChanged;
+
+  /// Takes the messages that otherwise go to a snack bar, which the dialog would cover.
+  final void Function(String message)? onMessage;
+
+  static const String keptOffline =
+      'Нет связи с сервером. Сохранено как черновик.';
+
+  static const String keptUnsent = 'Неотправленное сохранено в черновиках.';
+
+  static Key scoreKey(int score) => Key('rating-score-$score');
+  static const Key reviewFieldKey = Key('rating-review');
 
   @override
-  ConsumerState<NotesContent> createState() => _NotesContentState();
+  ConsumerState<NotesContent> createState() => NotesContentState();
 }
 
-class _NotesContentState extends ConsumerState<NotesContent> {
+class NotesContentState extends ConsumerState<NotesContent> {
   final TextEditingController _topicPhrase = TextEditingController();
   final TextEditingController _review = TextEditingController();
   final TextEditingController _description = TextEditingController();
@@ -204,6 +154,11 @@ class _NotesContentState extends ConsumerState<NotesContent> {
   int? _queryDraftId;
   int? _phraseDraftId;
 
+  int? _rating;
+  int? _savedRating;
+  bool _ratingTouched = false;
+  int _dictating = 0;
+
   /// The Review text last put into the field from the server. While the field
   /// still holds it, the person has not typed anything to keep.
   String _shownReview = '';
@@ -221,9 +176,144 @@ class _NotesContentState extends ConsumerState<NotesContent> {
   /// Offline with nothing known, Drafts are still allowed.
   bool get _telegram => _notes?.telegramLinked ?? _offline;
 
+  bool get _locked => _busy || !widget.enabled;
+
+  /// Whether something runs that saving has to wait for.
+  bool get isWorking => _busy || _dictating > 0;
+
+  bool get _ratingChanged => _ratingTouched && _rating != _savedRating;
+  bool get _reviewChanged =>
+      _reviewDraftId != null || _review.text.trim() != _shownReview.trim();
+
+  bool get _descriptionChanged =>
+      _editingDescription &&
+      _description.text.trim() != (_notes?.description ?? '').trim();
+
+  /// The Action as it would be sent: the formulated one, or else the phrase.
+  String get _unsentAction {
+    final String formulated = _formulated.text.trim();
+    return formulated.isNotEmpty ? formulated : _action.text.trim();
+  }
+
+  bool get _hasUnsent =>
+      _unsentAction.isNotEmpty ||
+      _query.text.trim().isNotEmpty ||
+      _topicPhrase.text.trim().isNotEmpty;
+
+  /// Whether anything entered is not saved yet.
+  bool get hasChanges =>
+      _ratingChanged ||
+      _reviewChanged ||
+      _topicsChanged ||
+      _descriptionChanged ||
+      _hasUnsent;
+
+  /// Saves what was changed; with [keepUnsent], an Action, a question or a Topic phrase that was
+  /// typed but not sent becomes a Draft. Returns what the person should know about it, or null.
+  /// Throws when something could not be saved; what went before it stays saved and is not sent again.
+  Future<String?> saveChanges({bool keepUnsent = true}) async {
+    bool online = true;
+    // The Rating goes last: it needs the server, while the others can be kept as Drafts.
+    if (_reviewChanged) {
+      final String review = _review.text.trim();
+      online = await _repository.confirmReview(
+        widget.videoId,
+        review,
+        draftId: _reviewDraftId,
+        title: widget.title,
+      );
+      _reviewDraftId = null;
+      _shownReview = review;
+      _review.text = review;
+      _changed();
+    }
+    if (_topicsChanged) {
+      final bool saved = await _repository.saveTopics(
+        widget.videoId,
+        topics: List<String>.of(_selected),
+        noTopics: _selected.isEmpty && _noTopics,
+        title: widget.title,
+      );
+      online = online && saved;
+      _topicsChanged = false;
+      _changed();
+    }
+    if (_descriptionChanged) {
+      await _repository.editDescription(
+        widget.videoId,
+        _description.text.trim(),
+      );
+      _editingDescription = false;
+    }
+    if (_ratingChanged) {
+      final int? rating = _rating;
+      await _repository.saveRating(widget.videoId, rating);
+      _savedRating = rating;
+      _changed();
+    }
+    final bool unsent = keepUnsent && _hasUnsent;
+    if (unsent) {
+      await _keepUnsent();
+    }
+    if (!online) {
+      return NotesContent.keptOffline;
+    }
+    return unsent ? NotesContent.keptUnsent : null;
+  }
+
+  Future<void> _keepUnsent() async {
+    Future<void> keep(NoteDraftKind kind, String text, int? draftId) async {
+      if (text.isNotEmpty) {
+        await _repository.saveDraftText(
+          widget.videoId,
+          kind,
+          text,
+          draftId: draftId,
+          title: widget.title,
+        );
+      }
+    }
+
+    // Each field is emptied once kept, so a repeated save does not keep it twice.
+    await keep(NoteDraftKind.action, _unsentAction, _actionDraftId);
+    _actionDraftId = null;
+    _formulatedAction = null;
+    _formulated.clear();
+    _action.clear();
+    await keep(NoteDraftKind.query, _query.text.trim(), _queryDraftId);
+    _queryDraftId = null;
+    _query.clear();
+    await keep(
+      NoteDraftKind.topicsPhrase,
+      _topicPhrase.text.trim(),
+      _phraseDraftId,
+    );
+    _phraseDraftId = null;
+    _topicPhrase.clear();
+    _changed();
+  }
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    widget.onChanged?.call();
+  }
+
   @override
   void initState() {
     super.initState();
+    if (widget.inRatingDialog) {
+      for (final TextEditingController field in <TextEditingController>[
+        _review,
+        _description,
+        _action,
+        _formulated,
+        _query,
+        _topicPhrase,
+      ]) {
+        field.addListener(() => widget.onChanged?.call());
+      }
+    }
     unawaited(_load(initial: true));
   }
 
@@ -266,11 +356,18 @@ class _NotesContentState extends ConsumerState<NotesContent> {
                 const <String>[]);
           _noTopics = notes?.noTopics ?? false;
         }
+        _savedRating = notes?.rating;
+        if (!_ratingTouched) {
+          _rating = _savedRating;
+        }
         final String review = snapshot.offline ? '' : (notes?.review ?? '');
-        if (initial ||
+        // The dialog is open for typing before this answer comes.
+        if ((initial && !widget.inRatingDialog) ||
             resetReview ||
             (_reviewDraftId == null && _review.text == _shownReview)) {
+          _shownReview = review;
           _review.text = review;
+        } else if (initial) {
           _shownReview = review;
         }
         if (!_editingDescription) {
@@ -294,6 +391,11 @@ class _NotesContentState extends ConsumerState<NotesContent> {
 
   void _toast(String message) {
     if (!mounted) {
+      return;
+    }
+    final void Function(String message)? onMessage = widget.onMessage;
+    if (onMessage != null) {
+      onMessage(message);
       return;
     }
     ScaffoldMessenger.maybeOf(context)
@@ -320,9 +422,6 @@ class _NotesContentState extends ConsumerState<NotesContent> {
     }
   }
 
-  static const String _keptOffline =
-      'Нет связи с сервером. Сохранено как черновик.';
-
   // ---- Dictation ----
 
   Future<void> Function(String) _dictateInto(
@@ -330,12 +429,23 @@ class _NotesContentState extends ConsumerState<NotesContent> {
     TextEditingController controller,
   ) {
     return (String clipPath) async {
-      final DictationResult result = await _repository.dictate(
-        widget.videoId,
-        kind,
-        clipPath,
-        title: widget.title,
-      );
+      setState(() => _dictating++);
+      final DictationResult result;
+      try {
+        result = await _repository.dictate(
+          widget.videoId,
+          kind,
+          clipPath,
+          title: widget.title,
+        );
+      } finally {
+        if (mounted) {
+          setState(() => _dictating--);
+        }
+      }
+      if (!mounted) {
+        return;
+      }
       final String? text = result.text;
       if (text != null && text.trim().isNotEmpty) {
         final String current = controller.text.trim();
@@ -403,7 +513,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
           );
           _phraseDraftId = null;
           _topicPhrase.clear();
-          _toast(_keptOffline);
+          _toast(NotesContent.keptOffline);
           _changed();
           await _load();
           return;
@@ -465,7 +575,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
         if (!online) {
           _review.clear();
         }
-        _toast(online ? 'Отзыв сохранён' : _keptOffline);
+        _toast(online ? 'Отзыв сохранён' : NotesContent.keptOffline);
         _changed();
         await _load(resetReview: true);
       });
@@ -510,7 +620,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
             setState(() {
               _formulatedAction = null;
             });
-            _toast(_keptOffline);
+            _toast(NotesContent.keptOffline);
             _changed();
             await _load();
           }
@@ -525,7 +635,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
         if (action == null) {
           _actionDraftId = null;
           _action.clear();
-          _toast(_keptOffline);
+          _toast(NotesContent.keptOffline);
           _changed();
           await _load();
           return;
@@ -556,7 +666,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
           _formulated.clear();
           _action.clear();
         });
-        _toast(online ? 'Действие отправлено в Telegram' : _keptOffline);
+        _toast(online ? 'Действие отправлено в Telegram' : NotesContent.keptOffline);
         _changed();
         await _load();
       });
@@ -576,7 +686,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
         );
         _queryDraftId = null;
         _query.clear();
-        _toast(online ? 'Ответ придёт в Telegram' : _keptOffline);
+        _toast(online ? 'Ответ придёт в Telegram' : NotesContent.keptOffline);
         _changed();
         await _load();
       });
@@ -636,15 +746,17 @@ class _NotesContentState extends ConsumerState<NotesContent> {
         unawaited(_load());
       }
     });
-    if (_loading) {
+    if (_loading && !widget.inRatingDialog) {
       return const Padding(
         padding: EdgeInsets.all(16),
         child: Center(child: CircularProgressIndicator()),
       );
     }
     final ThemeData theme = Theme.of(context);
-    final List<NoteDraft> drafts =
-        _snapshot?.drafts ?? const <NoteDraft>[];
+    final List<NoteDraft> drafts = <NoteDraft>[
+      for (final NoteDraft draft in _snapshot?.drafts ?? const <NoteDraft>[])
+        if (widget.withNotes || draft.kind == NoteDraftKind.review) draft,
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -666,28 +778,56 @@ class _NotesContentState extends ConsumerState<NotesContent> {
           ),
         if (_busy) const LinearProgressIndicator(),
         if (drafts.isNotEmpty) ..._buildDrafts(theme, drafts),
-        ..._buildTopics(theme),
-        const Divider(height: 32),
-        ..._buildReview(theme),
-        const Divider(height: 32),
-        ..._buildAction(theme),
-        if (_ai || _offline || (_notes?.answers.isNotEmpty ?? false)) ...<Widget>[
-          const Divider(height: 32),
-          ..._buildAsk(theme),
-        ],
-        if (widget.onClose != null) ...<Widget>[
+        if (widget.inRatingDialog) ...<Widget>[
+          _buildRating(),
           const SizedBox(height: 16),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
-              onPressed: widget.onClose,
-              child: const Text('Позже'),
-            ),
+          ..._buildReview(theme),
+        ],
+        if (widget.inRatingDialog && widget.withNotes && _loading)
+          const Padding(
+            padding: EdgeInsets.all(16),
+            child: Center(child: CircularProgressIndicator()),
           ),
+        // Topics replace the saved ones as a whole, so the dialog offers them only once those are known.
+        if (widget.withNotes &&
+            (!widget.inRatingDialog || _snapshot != null)) ...<Widget>[
+          if (widget.inRatingDialog) const Divider(height: 32),
+          ..._buildTopics(theme),
+          if (!widget.inRatingDialog) ...<Widget>[
+            const Divider(height: 32),
+            ..._buildReview(theme),
+          ],
+          const Divider(height: 32),
+          ..._buildAction(theme),
+          if (_ai || _offline || (_notes?.answers.isNotEmpty ?? false)) ...<Widget>[
+            const Divider(height: 32),
+            ..._buildAsk(theme),
+          ],
         ],
       ],
     );
   }
+
+  Widget _buildRating() => Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: <Widget>[
+          for (int score = VideoNotes.minRating;
+              score <= VideoNotes.maxRating;
+              score++)
+            ChoiceChip(
+              key: NotesContent.scoreKey(score),
+              label: Text('$score'),
+              selected: _rating == score,
+              onSelected: _locked
+                  ? null
+                  : (bool selected) => setState(() {
+                        _ratingTouched = true;
+                        _rating = selected ? score : null;
+                      }),
+            ),
+        ],
+      );
 
   Widget _heading(ThemeData theme, String text) => Padding(
         padding: const EdgeInsets.only(bottom: 8),
@@ -743,17 +883,17 @@ class _NotesContentState extends ConsumerState<NotesContent> {
                     (draft.kind == NoteDraftKind.topics &&
                         draft.error.isNotEmpty))
                   TextButton(
-                    onPressed: _busy ? null : () => _retryDraft(draft),
+                    onPressed: _locked ? null : () => _retryDraft(draft),
                     child: const Text('Повторить'),
                   ),
                 if (draft.status == NoteDraftStatus.ready &&
                     draft.kind != NoteDraftKind.topics)
                   TextButton(
-                    onPressed: _busy ? null : () => _useDraft(draft),
+                    onPressed: _locked ? null : () => _useDraft(draft),
                     child: const Text('Использовать'),
                   ),
                 TextButton(
-                  onPressed: _busy ? null : () => _deleteDraft(draft),
+                  onPressed: _locked ? null : () => _deleteDraft(draft),
                   child: const Text('Удалить'),
                 ),
               ],
@@ -777,14 +917,14 @@ class _NotesContentState extends ConsumerState<NotesContent> {
           ..._selected.map(
             (String name) => InputChip(
               label: Text(_isKnown(name) ? name : '$name · новая'),
-              onDeleted: _busy ? null : () => _toggleTopic(name),
+              onDeleted: _locked ? null : () => _toggleTopic(name),
               deleteButtonTooltipMessage: 'Убрать тему',
             ),
           ),
           FilterChip(
             label: const Text('Без тем'),
             selected: _selected.isEmpty && _noTopics,
-            onSelected: _selected.isNotEmpty || _busy
+            onSelected: _selected.isNotEmpty || _locked
                 ? null
                 : (bool value) {
                     setState(() {
@@ -807,7 +947,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
                 (SuggestedTopic topic) => FilterChip(
                   label: Text(topic.isNew ? '${topic.name} · новая' : topic.name),
                   selected: _isSelected(topic.name),
-                  onSelected: _busy ? null : (_) => _toggleTopic(topic.name),
+                  onSelected: _locked ? null : (_) => _toggleTopic(topic.name),
                 ),
               )
               .toList(growable: false),
@@ -818,7 +958,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
         controller: _topicPhrase,
         label: _ai ? 'Тема или фраза о темах' : 'Новая тема',
         showMic: _speech,
-        enabled: !_busy,
+        enabled: !_locked,
         onRecordingStarted: widget.onPausePlayback,
         onClip: _dictateInto(NoteDraftKind.topicsPhrase, _topicPhrase),
       ),
@@ -826,17 +966,17 @@ class _NotesContentState extends ConsumerState<NotesContent> {
         spacing: 8,
         children: <Widget>[
           TextButton(
-            onPressed: _busy ? null : _addTypedTopic,
+            onPressed: _locked ? null : _addTypedTopic,
             child: const Text('Добавить'),
           ),
           if (_ai || _offline)
             TextButton(
-              onPressed: _busy ? null : _matchPhrase,
+              onPressed: _locked ? null : _matchPhrase,
               child: Text(_offline ? 'Сохранить фразу' : 'Подобрать'),
             ),
           if (_ai)
             TextButton(
-              onPressed: _busy ? null : _suggest,
+              onPressed: _locked ? null : _suggest,
               child: const Text('Предложить темы'),
             ),
         ],
@@ -858,7 +998,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
                       child: ActionChip(
                         label: Text(topic.name),
                         onPressed:
-                            _busy ? null : () => _toggleTopic(topic.name),
+                            _locked ? null : () => _toggleTopic(topic.name),
                       ),
                     ),
                   )
@@ -866,10 +1006,10 @@ class _NotesContentState extends ConsumerState<NotesContent> {
             ),
           ],
         ),
-      Align(
+      if (!widget.inRatingDialog) Align(
         alignment: Alignment.centerRight,
         child: FilledButton(
-          onPressed: _busy || !_topicsChanged ? null : _saveTopics,
+          onPressed: _locked || !_topicsChanged ? null : _saveTopics,
           child: const Text('Сохранить темы'),
         ),
       ),
@@ -886,23 +1026,24 @@ class _NotesContentState extends ConsumerState<NotesContent> {
         const SizedBox(height: 8),
       ],
       VoiceTextField(
+        key: NotesContent.reviewFieldKey,
         controller: _review,
         label: _offline ? 'Черновик отзыва' : 'Что вы думаете о видео',
         showMic: _speech,
-        enabled: !_busy,
+        enabled: !_locked,
         minLines: 3,
         maxLines: 8,
         onRecordingStarted: widget.onPausePlayback,
         onClip: _dictateInto(NoteDraftKind.review, _review),
       ),
-      Align(
+      if (!widget.inRatingDialog) Align(
         alignment: Alignment.centerRight,
         child: FilledButton(
-          onPressed: _busy ? null : _saveReview,
+          onPressed: _locked ? null : _saveReview,
           child: Text(_offline ? 'Сохранить черновик' : 'Сохранить отзыв'),
         ),
       ),
-      if (savedReview.isNotEmpty) ...<Widget>[
+      if (widget.withNotes && savedReview.isNotEmpty) ...<Widget>[
         const SizedBox(height: 12),
         _heading(theme, 'Расширенное описание'),
         ..._buildDescription(theme, notes!),
@@ -933,6 +1074,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
       if (_editingDescription && !_offline)
         TextField(
           controller: _description,
+          enabled: !_locked,
           minLines: 4,
           maxLines: 12,
           decoration: const InputDecoration(
@@ -955,7 +1097,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
           children: <Widget>[
             if (_editingDescription) ...<Widget>[
               TextButton(
-                onPressed: _busy
+                onPressed: _locked
                     ? null
                     : () => setState(() {
                           _editingDescription = false;
@@ -964,17 +1106,17 @@ class _NotesContentState extends ConsumerState<NotesContent> {
                 child: const Text('Отмена'),
               ),
               FilledButton(
-                onPressed: _busy ? null : _saveDescription,
+                onPressed: _locked ? null : _saveDescription,
                 child: const Text('Сохранить описание'),
               ),
             ] else ...<Widget>[
               if (_ai)
                 TextButton(
-                  onPressed: _busy || status == 'pending' ? null : _regenerate,
+                  onPressed: _locked || status == 'pending' ? null : _regenerate,
                   child: const Text('Перегенерировать'),
                 ),
               TextButton(
-                onPressed: _busy
+                onPressed: _locked
                     ? null
                     : () => setState(() {
                           _editingDescription = true;
@@ -1001,7 +1143,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
         controller: _action,
         label: 'Что сделать по итогам видео',
         showMic: _speech,
-        enabled: !_busy,
+        enabled: !_locked,
         maxLines: 3,
         onRecordingStarted: widget.onPausePlayback,
         onClip: _dictateInto(NoteDraftKind.action, _action),
@@ -1009,7 +1151,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
       Align(
         alignment: Alignment.centerRight,
         child: TextButton(
-          onPressed: _busy ? null : _formulate,
+          onPressed: _locked ? null : _formulate,
           child: Text(_offline
               ? 'Сохранить черновик'
               : (_ai ? 'Сформулировать' : 'Подготовить')),
@@ -1019,6 +1161,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
         const SizedBox(height: 8),
         TextField(
           controller: _formulated,
+          enabled: !_locked,
           minLines: 2,
           maxLines: 6,
           decoration: const InputDecoration(
@@ -1035,7 +1178,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
         Align(
           alignment: Alignment.centerRight,
           child: FilledButton(
-            onPressed: _busy ? null : _sendAction,
+            onPressed: _locked ? null : _sendAction,
             child: const Text('Отправить в Telegram'),
           ),
         ),
@@ -1054,7 +1197,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
           controller: _query,
           label: 'Вопрос по содержанию видео',
           showMic: _speech,
-          enabled: !_busy,
+          enabled: !_locked,
           maxLines: 3,
           onRecordingStarted: widget.onPausePlayback,
           onClip: _dictateInto(NoteDraftKind.query, _query),
@@ -1062,7 +1205,7 @@ class _NotesContentState extends ConsumerState<NotesContent> {
         Align(
           alignment: Alignment.centerRight,
           child: FilledButton(
-            onPressed: _busy ? null : _ask,
+            onPressed: _locked ? null : _ask,
             child: Text(_offline ? 'Сохранить черновик' : 'Отправить'),
           ),
         ),

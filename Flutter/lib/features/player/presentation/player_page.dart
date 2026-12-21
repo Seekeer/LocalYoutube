@@ -1295,48 +1295,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         );
         return;
       }
-      DownloadItem? downloadItem;
-      try {
-        downloadItem = await ref
-            .read(localDownloadsRepositoryProvider)
-            .findByVideoId(videoId);
-      } catch (_) {
-        // Unknown downloads only hide «Удалить скачанное»; the Rating is still asked for.
-        downloadItem = null;
-      }
+      final bool withNotes =
+          await ref.read(notesRepositoryProvider).isPostViewingVideo(videoId);
       if (!mounted) {
         return;
       }
-      final bool isDownloaded =
-          downloadItem?.status == DownloadStatus.completed;
-      PlayerNavigationResult? deleted;
-      Future<void> delete(_PlayerDeleteAction action) async {
-        final _DeleteOutcome outcome = await _deleteVideo(
-          videoId: videoId,
-          controller: controller,
-          action: action,
-        );
-        final String? error = outcome.error;
-        if (error != null) {
-          throw RatingDialogDeleteFailure(error);
-        }
-        deleted = outcome.result;
-      }
-
-      await showFinishViewingRating(
-        context: context,
-        ref: ref,
+      final PlayerNavigationResult? deleted = await _rateViewing(
         videoId: videoId,
-        title: (widget.videoTitle ?? '').trim(),
-        isDownloaded: isDownloaded,
-        onDeleteDownload: isDownloaded
-            ? () => delete(_PlayerDeleteAction.localOnly)
-            : null,
-        onDeleteFromServer: () => delete(
-          isDownloaded
-              ? _PlayerDeleteAction.everywhere
-              : _PlayerDeleteAction.serverOnly,
-        ),
+        controller: controller,
+        withNotes: withNotes,
       );
       // Saved, deleted or just closed, the viewing ends; a delete tells the screen below what went.
       if (mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
@@ -1348,6 +1315,31 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           _isFinishingViewing = false;
         });
       }
+    }
+  }
+
+  /// The Rating dialog, with its deletes; what was deleted, or null.
+  Future<PlayerNavigationResult?> _rateViewing({
+    required int videoId,
+    required PlayerController controller,
+    required bool withNotes,
+  }) async {
+    _isDeleteDialogVisible = true;
+    try {
+      return await _showRatingWithDeletes(
+        context: context,
+        ref: ref,
+        videoId: videoId,
+        title: (widget.videoTitle ?? '').trim(),
+        withNotes: withNotes,
+        delete: (_PlayerDeleteAction action) => _deleteVideo(
+          videoId: videoId,
+          controller: controller,
+          action: action,
+        ),
+      );
+    } finally {
+      _isDeleteDialogVisible = false;
     }
   }
 
@@ -1545,8 +1537,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     return state.position >= state.duration;
   }
 
-  /// The post-viewing menu comes first for ExternalVideo and Courses videos,
-  /// then the usual end-of-video choices.
+  /// ExternalVideo and Courses videos get the Rating dialog with «Заметки», the others the usual
+  /// end-of-video choices. The player stays open afterwards unless the video was deleted.
   Future<void> _onPlaybackCompleted({
     required int videoId,
     required PlayerController controller,
@@ -1558,27 +1550,22 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     } catch (_) {
       showNotes = false;
     }
-    if (!mounted || _isFullscreenOpen) {
+    if (!mounted ||
+        _isFullscreenOpen ||
+        _isFinishingViewing ||
+        _isDeleteDialogVisible ||
+        _isDeleteInProgress) {
       return;
     }
     if (showNotes) {
-      final DownloadItem? download = await ref
-          .read(localDownloadsRepositoryProvider)
-          .findByVideoId(videoId);
-      if (!mounted || _isFullscreenOpen) return;
-      final PostViewingAction? action = await showPostViewingNotes(
-        context: context,
+      final PlayerNavigationResult? deleted = await _rateViewing(
         videoId: videoId,
-        title: (widget.videoTitle ?? '').trim(),
-        canDeleteLocal: download?.status == DownloadStatus.completed,
+        controller: controller,
+        withNotes: true,
       );
-      if (!mounted || _isFullscreenOpen || action == null) return;
-      await _runDeleteAction(
-        videoId: videoId, controller: controller,
-        action: action == PostViewingAction.deleteLocal
-            ? _PlayerDeleteAction.localOnly
-            : _PlayerDeleteAction.everywhere,
-      );
+      if (mounted && deleted != null) {
+        Navigator.of(context).pop(deleted);
+      }
       return;
     }
     await _startDeleteFlow(
@@ -1718,55 +1705,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       _isDeleteInProgress = true;
     });
     try {
-      await controller.pause();
-      final CatalogRepository catalogRepository = ref.read(
-        catalogRepositoryProvider,
+      return await _deleteVideoFiles(
+        ref: ref,
+        videoId: videoId,
+        controller: controller,
+        action: action,
       );
-      switch (action) {
-        case _PlayerDeleteAction.localOnly:
-          final Failure? localFailure = await catalogRepository.deleteLocal(
-            videoId,
-          );
-          if (localFailure != null) {
-            return (result: null, error: localFailure.message);
-          }
-          return (result: PlayerNavigationResult.deletedLocal, error: null);
-        case _PlayerDeleteAction.serverOnly:
-          final Failure? serverFailure = await catalogRepository.deleteServer(
-            videoId,
-          );
-          if (serverFailure != null) {
-            return (result: null, error: serverFailure.message);
-          }
-          return (result: PlayerNavigationResult.deletedServer, error: null);
-        case _PlayerDeleteAction.everywhere:
-          final Failure? serverFailure = await catalogRepository.deleteServer(
-            videoId,
-          );
-          if (serverFailure != null) {
-            return (
-              result: null,
-              error: 'Удаление с сервера не удалось: ${serverFailure.message}',
-            );
-          }
-          final Failure? localFailure = await catalogRepository.deleteLocal(
-            videoId,
-          );
-          if (localFailure != null) {
-            return (
-              result: null,
-              error:
-                  'Видео удалено с сервера, но локальное удаление не удалось: ${localFailure.message}',
-            );
-          }
-          return (
-            result: PlayerNavigationResult.deletedEverywhere,
-            error: null,
-          );
-        case _PlayerDeleteAction.restart:
-        case _PlayerDeleteAction.cancel:
-          return (result: null, error: null);
-      }
     } finally {
       if (mounted) {
         setState(() {
@@ -2597,7 +2541,7 @@ class _FullscreenPlayerViewState extends ConsumerState<_FullscreenPlayerView> {
       final PlayerController controller = ref.read(
         playerControllerProvider(widget.videoId).notifier,
       );
-      unawaited(_startDeleteFlow(controller: controller, allowRestart: true));
+      unawaited(_onPlaybackCompleted(controller: controller));
     });
   }
 
@@ -2728,27 +2672,28 @@ class _FullscreenPlayerViewState extends ConsumerState<_FullscreenPlayerView> {
     } catch (_) {
       showNotes = false;
     }
-    if (!mounted) {
+    if (!mounted || _isDeleteDialogVisible || _isDeleteInProgress) {
       return;
     }
     if (showNotes) {
-      final DownloadItem? download = await ref
-          .read(localDownloadsRepositoryProvider)
-          .findByVideoId(widget.videoId);
-      if (!mounted) return;
-      final PostViewingAction? action = await showPostViewingNotes(
-        context: context,
-        videoId: widget.videoId,
-        title: (widget.videoTitle ?? '').trim(),
-        canDeleteLocal: download?.status == DownloadStatus.completed,
-      );
-      if (!mounted || action == null) return;
-      await _runDeleteAction(
-        controller: controller,
-        action: action == PostViewingAction.deleteLocal
-            ? _PlayerDeleteAction.localOnly
-            : _PlayerDeleteAction.everywhere,
-      );
+      _isDeleteDialogVisible = true;
+      final PlayerNavigationResult? deleted;
+      try {
+        deleted = await _showRatingWithDeletes(
+          context: context,
+          ref: ref,
+          videoId: widget.videoId,
+          title: (widget.videoTitle ?? '').trim(),
+          withNotes: true,
+          delete: (_PlayerDeleteAction action) =>
+              _deleteVideo(controller: controller, action: action),
+        );
+      } finally {
+        _isDeleteDialogVisible = false;
+      }
+      if (mounted && deleted != null) {
+        Navigator.of(context).pop(deleted);
+      }
       return;
     }
     await _startDeleteFlow(controller: controller, allowRestart: true);
@@ -2840,66 +2785,35 @@ class _FullscreenPlayerViewState extends ConsumerState<_FullscreenPlayerView> {
     required PlayerController controller,
     required _PlayerDeleteAction action,
   }) async {
+    final _DeleteOutcome outcome = await _deleteVideo(
+      controller: controller,
+      action: action,
+    );
+    final String? error = outcome.error;
+    if (error != null) {
+      _showDeleteFailure(error);
+      return;
+    }
+    final PlayerNavigationResult? result = outcome.result;
+    if (mounted && result != null) {
+      Navigator.of(context).pop(result);
+    }
+  }
+
+  Future<_DeleteOutcome> _deleteVideo({
+    required PlayerController controller,
+    required _PlayerDeleteAction action,
+  }) async {
     setState(() {
       _isDeleteInProgress = true;
     });
     try {
-      await controller.pause();
-      final CatalogRepository catalogRepository = ref.read(
-        catalogRepositoryProvider,
+      return await _deleteVideoFiles(
+        ref: ref,
+        videoId: widget.videoId,
+        controller: controller,
+        action: action,
       );
-      switch (action) {
-        case _PlayerDeleteAction.localOnly:
-          final Failure? localFailure = await catalogRepository.deleteLocal(
-            widget.videoId,
-          );
-          if (localFailure != null) {
-            _showDeleteFailure(localFailure.message);
-            return;
-          }
-          if (mounted) {
-            Navigator.of(context).pop(PlayerNavigationResult.deletedLocal);
-          }
-          return;
-        case _PlayerDeleteAction.serverOnly:
-          final Failure? serverFailure = await catalogRepository.deleteServer(
-            widget.videoId,
-          );
-          if (serverFailure != null) {
-            _showDeleteFailure(serverFailure.message);
-            return;
-          }
-          if (mounted) {
-            Navigator.of(context).pop(PlayerNavigationResult.deletedServer);
-          }
-          return;
-        case _PlayerDeleteAction.everywhere:
-          final Failure? serverFailure = await catalogRepository.deleteServer(
-            widget.videoId,
-          );
-          if (serverFailure != null) {
-            _showDeleteFailure(
-              'Удаление с сервера не удалось: ${serverFailure.message}',
-            );
-            return;
-          }
-          final Failure? localFailure = await catalogRepository.deleteLocal(
-            widget.videoId,
-          );
-          if (localFailure != null) {
-            _showDeleteFailure(
-              'Видео удалено с сервера, но локальное удаление не удалось: ${localFailure.message}',
-            );
-            return;
-          }
-          if (mounted) {
-            Navigator.of(context).pop(PlayerNavigationResult.deletedEverywhere);
-          }
-          return;
-        case _PlayerDeleteAction.restart:
-        case _PlayerDeleteAction.cancel:
-          return;
-      }
     } finally {
       if (mounted) {
         setState(() {
@@ -2921,6 +2835,112 @@ class _FullscreenPlayerViewState extends ConsumerState<_FullscreenPlayerView> {
 
 /// What a delete did: the result to close the player with, or the reason it did not happen.
 typedef _DeleteOutcome = ({PlayerNavigationResult? result, String? error});
+
+/// Deletes the video as [action] says: what to close the player with, or why it did not happen.
+Future<_DeleteOutcome> _deleteVideoFiles({
+  required WidgetRef ref,
+  required int videoId,
+  required PlayerController controller,
+  required _PlayerDeleteAction action,
+}) async {
+    await controller.pause();
+    final CatalogRepository catalogRepository = ref.read(
+      catalogRepositoryProvider,
+    );
+    switch (action) {
+      case _PlayerDeleteAction.localOnly:
+        final Failure? localFailure = await catalogRepository.deleteLocal(
+          videoId,
+        );
+        if (localFailure != null) {
+          return (result: null, error: localFailure.message);
+        }
+        return (result: PlayerNavigationResult.deletedLocal, error: null);
+      case _PlayerDeleteAction.serverOnly:
+        final Failure? serverFailure = await catalogRepository.deleteServer(
+          videoId,
+        );
+        if (serverFailure != null) {
+          return (result: null, error: serverFailure.message);
+        }
+        return (result: PlayerNavigationResult.deletedServer, error: null);
+      case _PlayerDeleteAction.everywhere:
+        final Failure? serverFailure = await catalogRepository.deleteServer(
+          videoId,
+        );
+        if (serverFailure != null) {
+          return (
+            result: null,
+            error: 'Удаление с сервера не удалось: ${serverFailure.message}',
+          );
+        }
+        final Failure? localFailure = await catalogRepository.deleteLocal(
+          videoId,
+        );
+        if (localFailure != null) {
+          return (
+            result: null,
+            error:
+                'Видео удалено с сервера, но локальное удаление не удалось: ${localFailure.message}',
+          );
+        }
+        return (
+          result: PlayerNavigationResult.deletedEverywhere,
+          error: null,
+        );
+      case _PlayerDeleteAction.restart:
+      case _PlayerDeleteAction.cancel:
+        return (result: null, error: null);
+    }
+}
+
+/// Shows the Rating dialog with the deletes this video allows; what was deleted, or null.
+Future<PlayerNavigationResult?> _showRatingWithDeletes({
+  required BuildContext context,
+  required WidgetRef ref,
+  required int videoId,
+  required String title,
+  required bool withNotes,
+  required Future<_DeleteOutcome> Function(_PlayerDeleteAction action) delete,
+}) async {
+  DownloadItem? downloadItem;
+  try {
+    downloadItem =
+        await ref.read(localDownloadsRepositoryProvider).findByVideoId(videoId);
+  } catch (_) {
+    // Unknown downloads only hide «Удалить скачанное»; the Rating is still asked for.
+    downloadItem = null;
+  }
+  if (!context.mounted) {
+    return null;
+  }
+  final bool isDownloaded = downloadItem?.status == DownloadStatus.completed;
+  PlayerNavigationResult? deleted;
+  Future<void> run(_PlayerDeleteAction action) async {
+    final _DeleteOutcome outcome = await delete(action);
+    final String? error = outcome.error;
+    if (error != null) {
+      throw RatingDialogDeleteFailure(error);
+    }
+    deleted = outcome.result;
+  }
+
+  await showRatingDialog(
+    context: context,
+    videoId: videoId,
+    title: title,
+    withNotes: withNotes,
+    isDownloaded: isDownloaded,
+    onDeleteDownload:
+        isDownloaded ? () => run(_PlayerDeleteAction.localOnly) : null,
+    onDeleteFromServer: () => run(
+      isDownloaded
+          ? _PlayerDeleteAction.everywhere
+          : _PlayerDeleteAction.serverOnly,
+    ),
+  );
+  return deleted;
+}
 
 enum _PlayerDeleteAction {
   restart,
