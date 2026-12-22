@@ -12,6 +12,7 @@ import 'package:localtube_flutter/features/notes/data/notes_local_store.dart';
 import 'package:localtube_flutter/features/notes/data/notes_repository.dart';
 import 'package:localtube_flutter/features/notes/data/voice_recorder.dart';
 import 'package:localtube_flutter/features/notes/domain/notes_models.dart';
+import 'package:localtube_flutter/features/notes/presentation/notes_section.dart';
 import 'package:localtube_flutter/features/notes/presentation/rating_dialog.dart';
 
 class _Notes extends NotesRepository {
@@ -159,7 +160,7 @@ void main() {
     expect(_canSave(tester), isFalse);
     // Not a video with «Заметки»: only the Rating and the Review.
     expect(find.text('Темы'), findsNothing);
-    expect(find.text('Действие'), findsNothing);
+    expect(find.text('Действие в Telegram'), findsNothing);
 
     await _tap(tester, RatingDialog.scoreKey(3));
     await tester.enterText(find.byKey(RatingDialog.reviewFieldKey), '  Скучно  ');
@@ -182,8 +183,11 @@ void main() {
     await _open(tester, notes, withNotes: true);
 
     expect(find.text('Темы'), findsOneWidget);
-    expect(find.text('Действие'), findsOneWidget);
-    expect(find.text('Спросить'), findsOneWidget);
+    expect(find.text('Действие в Telegram'), findsOneWidget);
+    expect(find.text('Спросить про видео'), findsOneWidget);
+    // Both start folded.
+    expect(find.text('Сформулировать'), findsNothing);
+    expect(find.text('Отправить'), findsNothing);
     expect(find.text('Сохранить темы'), findsNothing);
     expect(find.text('Сохранить отзыв'), findsNothing);
     expect(find.text('Сохранить'), findsOneWidget);
@@ -209,6 +213,14 @@ void main() {
     await _open(tester, notes, withNotes: true);
 
     await _tap(tester, RatingDialog.scoreKey(8));
+    for (final Key fold in <Key>[
+      NotesContent.actionFoldKey,
+      NotesContent.askFoldKey,
+    ]) {
+      await tester.ensureVisible(find.byKey(fold));
+      await tester.pumpAndSettle();
+      await _tap(tester, fold);
+    }
     await tester.enterText(
         find.widgetWithText(TextField, 'Что сделать по итогам видео'), 'Купить');
     await tester.enterText(
@@ -279,6 +291,38 @@ void main() {
     await tester.pumpAndSettle();
     await _tap(tester, RatingDialog.saveKey);
     expect(notes.calls, <String>['review Из черновика from 5']);
+  });
+
+  testWidgets('using a question Draft opens its folded section',
+      (WidgetTester tester) async {
+    await _open(
+      tester,
+      _Notes(
+        current: Future<VideoNotes>.value(const VideoNotes(
+          videoId: 7,
+          telegramLinked: true,
+          aiAvailable: true,
+        )),
+        drafts_: <NoteDraft>[
+          NoteDraft(
+            id: 6,
+            videoId: 7,
+            kind: NoteDraftKind.query,
+            status: NoteDraftStatus.ready,
+            text: 'Кто автор?',
+            createdAt: DateTime(2026),
+          ),
+        ],
+      ),
+      withNotes: true,
+    );
+    expect(find.text('Отправить'), findsNothing);
+
+    await tester.tap(find.text('Использовать'));
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(TextField, 'Кто автор?'), findsOneWidget);
+    expect(find.text('Отправить'), findsOneWidget);
   });
 
   testWidgets('offline, the Review is kept as a Draft and the person is told',

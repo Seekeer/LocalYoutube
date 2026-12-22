@@ -125,6 +125,8 @@ class NotesContent extends ConsumerStatefulWidget {
 
   static Key scoreKey(int score) => Key('rating-score-$score');
   static const Key reviewFieldKey = Key('rating-review');
+  static const Key actionFoldKey = Key('rating-action-fold');
+  static const Key askFoldKey = Key('rating-ask-fold');
 
   @override
   ConsumerState<NotesContent> createState() => NotesContentState();
@@ -158,6 +160,10 @@ class NotesContentState extends ConsumerState<NotesContent> {
   int? _savedRating;
   bool _ratingTouched = false;
   int _dictating = 0;
+
+  /// In the Rating dialog the Action and the Video Query start folded, as on the web.
+  bool _actionOpen = false;
+  bool _askOpen = false;
 
   /// The Review text last put into the field from the server. While the field
   /// still holds it, the person has not typed anything to keep.
@@ -702,12 +708,14 @@ class NotesContentState extends ConsumerState<NotesContent> {
           break;
         case NoteDraftKind.action:
           _action.text = draft.text;
+          _actionOpen = true;
           _actionDraftId = draft.id;
           _formulatedAction = null;
           _formulated.clear();
           break;
         case NoteDraftKind.query:
           _query.text = draft.text;
+          _askOpen = true;
           _queryDraftId = draft.id;
           break;
         case NoteDraftKind.topicsPhrase:
@@ -798,10 +806,34 @@ class NotesContentState extends ConsumerState<NotesContent> {
             ..._buildReview(theme),
           ],
           const Divider(height: 32),
-          ..._buildAction(theme),
+          if (widget.inRatingDialog)
+            _buildFold(
+              theme,
+              key: NotesContent.actionFoldKey,
+              title: 'Действие в Telegram',
+              open: _actionOpen,
+              onToggle: () => setState(() => _actionOpen = !_actionOpen),
+              children: _buildAction(theme),
+            )
+          else ...<Widget>[
+            _heading(theme, 'Действие'),
+            ..._buildAction(theme),
+          ],
           if (_ai || _offline || (_notes?.answers.isNotEmpty ?? false)) ...<Widget>[
             const Divider(height: 32),
-            ..._buildAsk(theme),
+            if (widget.inRatingDialog)
+              _buildFold(
+                theme,
+                key: NotesContent.askFoldKey,
+                title: 'Спросить про видео',
+                open: _askOpen,
+                onToggle: () => setState(() => _askOpen = !_askOpen),
+                children: _buildAsk(theme),
+              )
+            else ...<Widget>[
+              _heading(theme, 'Спросить'),
+              ..._buildAsk(theme),
+            ],
           ],
         ],
       ],
@@ -826,6 +858,63 @@ class NotesContentState extends ConsumerState<NotesContent> {
                         _rating = selected ? score : null;
                       }),
             ),
+        ],
+      );
+
+  /// Quieter in the Rating dialog, where «Сохранить» is the main button.
+  Widget _sendButton(String label, VoidCallback onPressed) =>
+      widget.inRatingDialog
+          ? OutlinedButton(
+              onPressed: _locked ? null : onPressed,
+              child: Text(label),
+            )
+          : FilledButton(
+              onPressed: _locked ? null : onPressed,
+              child: Text(label),
+            );
+
+  /// A section that opens on a tap. Its fields stay alive while folded, so a recording is not lost.
+  Widget _buildFold(
+    ThemeData theme, {
+    required Key key,
+    required String title,
+    required bool open,
+    required VoidCallback onToggle,
+    required List<Widget> children,
+  }) =>
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Semantics(
+            button: true,
+            expanded: open,
+            child: InkWell(
+              key: key,
+              onTap: onToggle,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(title, style: theme.textTheme.titleSmall),
+                    ),
+                    Icon(open ? Icons.expand_less : Icons.expand_more),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Visibility(
+            visible: open,
+            maintainState: true,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: children,
+              ),
+            ),
+          ),
         ],
       );
 
@@ -1132,13 +1221,9 @@ class NotesContentState extends ConsumerState<NotesContent> {
 
   List<Widget> _buildAction(ThemeData theme) {
     if (!_telegram) {
-      return <Widget>[
-        _heading(theme, 'Действие'),
-        const Text('Telegram не привязан'),
-      ];
+      return const <Widget>[Text('Telegram не привязан')];
     }
     return <Widget>[
-      _heading(theme, 'Действие'),
       VoiceTextField(
         controller: _action,
         label: 'Что сделать по итогам видео',
@@ -1175,12 +1260,10 @@ class NotesContentState extends ConsumerState<NotesContent> {
             padding: const EdgeInsets.only(top: 4),
             child: Text('Момент: ${_stamp(_formulatedAction!.position!)}'),
           ),
+        const SizedBox(height: 12),
         Align(
           alignment: Alignment.centerRight,
-          child: FilledButton(
-            onPressed: _locked ? null : _sendAction,
-            child: const Text('Отправить в Telegram'),
-          ),
+          child: _sendButton('Отправить в Telegram', _sendAction),
         ),
       ],
     ];
@@ -1189,7 +1272,6 @@ class NotesContentState extends ConsumerState<NotesContent> {
   List<Widget> _buildAsk(ThemeData theme) {
     final List<NoteAnswer> answers = _notes?.answers ?? const <NoteAnswer>[];
     return <Widget>[
-      _heading(theme, 'Спросить'),
       if (!_telegram)
         const Text('Telegram не привязан')
       else if (_ai || _offline) ...<Widget>[
@@ -1202,11 +1284,12 @@ class NotesContentState extends ConsumerState<NotesContent> {
           onRecordingStarted: widget.onPausePlayback,
           onClip: _dictateInto(NoteDraftKind.query, _query),
         ),
+        const SizedBox(height: 12),
         Align(
           alignment: Alignment.centerRight,
-          child: FilledButton(
-            onPressed: _locked ? null : _ask,
-            child: Text(_offline ? 'Сохранить черновик' : 'Отправить'),
+          child: _sendButton(
+            _offline ? 'Сохранить черновик' : 'Отправить',
+            _ask,
           ),
         ),
       ],
