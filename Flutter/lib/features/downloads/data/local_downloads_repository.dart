@@ -15,6 +15,7 @@ class LocalDownloadsRepository {
       queuedAt: item.queuedAt,
       speedMbps: item.speedMbps,
       etaSeconds: item.eta?.inSeconds,
+      totalBytes: item.totalBytes,
       taskId: item.taskId,
       localPath: item.localPath,
       remoteUrl: item.remoteUrl,

@@ -14,6 +14,7 @@ class DownloadsDao {
     String? title,
     double? speedMbps,
     int? etaSeconds,
+    int? totalBytes,
     String? taskId,
     String? localPath,
   }) {
@@ -30,9 +31,10 @@ class DownloadsDao {
         queued_at,
         speed_mbps,
         eta_seconds,
+        total_bytes,
         updated_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(video_id) DO UPDATE SET
         status = excluded.status,
         progress = excluded.progress,
@@ -49,6 +51,7 @@ class DownloadsDao {
         END,
         speed_mbps = excluded.speed_mbps,
         eta_seconds = excluded.eta_seconds,
+        total_bytes = COALESCE(excluded.total_bytes, downloads.total_bytes),
         updated_at = excluded.updated_at
       ''',
       variables: <Object?>[
@@ -62,6 +65,7 @@ class DownloadsDao {
         queuedAt.toUtc().toIso8601String(),
         speedMbps,
         etaSeconds,
+        totalBytes,
         DateTime.now().toUtc().toIso8601String(),
       ],
     );
@@ -71,7 +75,7 @@ class DownloadsDao {
     return _database.query(
       '''
       SELECT video_id, status, progress, title, task_id, local_path, remote_url,
-             queued_at, speed_mbps, eta_seconds, updated_at
+             queued_at, speed_mbps, eta_seconds, total_bytes, updated_at
       FROM downloads
       ORDER BY COALESCE(NULLIF(queued_at, ''), updated_at) DESC, updated_at DESC
       ''',
@@ -82,7 +86,7 @@ class DownloadsDao {
     final List<Map<String, Object?>> rows = await _database.query(
       '''
       SELECT video_id, status, progress, title, task_id, local_path, remote_url,
-             queued_at, speed_mbps, eta_seconds, updated_at
+             queued_at, speed_mbps, eta_seconds, total_bytes, updated_at
       FROM downloads
       WHERE video_id = ?
       LIMIT 1
@@ -99,7 +103,7 @@ class DownloadsDao {
     final List<Map<String, Object?>> rows = await _database.query(
       '''
       SELECT video_id, status, progress, title, task_id, local_path, remote_url,
-             queued_at, speed_mbps, eta_seconds, updated_at
+             queued_at, speed_mbps, eta_seconds, total_bytes, updated_at
       FROM downloads
       WHERE task_id = ?
       LIMIT 1

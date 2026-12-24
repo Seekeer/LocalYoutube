@@ -9,6 +9,7 @@ DownloadItem _item(
   double progress = 0,
   double? speed,
   Duration? eta,
+  int? sizeMb,
 }) {
   final DateTime now = DateTime.utc(2026, 11, 20);
   return DownloadItem(
@@ -20,6 +21,7 @@ DownloadItem _item(
     updatedAt: now,
     speedMbps: speed,
     eta: eta,
+    totalBytes: sizeMb == null ? null : sizeMb * 1000 * 1000,
   );
 }
 
@@ -28,69 +30,79 @@ void main() {
     expect(DownloadQueueEstimate.of(<DownloadItem>[]), isNull);
     expect(
       DownloadQueueEstimate.of(<DownloadItem>[
-        _item(1, DownloadStatus.queued),
-        _item(2, DownloadStatus.paused, progress: 0.5),
+        _item(1, DownloadStatus.queued, sizeMb: 100),
+        _item(2, DownloadStatus.paused, progress: 0.5, sizeMb: 100),
       ]),
       isNull,
     );
   });
 
-  test('speeds add up and the time covers everything left', () {
-    // 2 MB/s with 100 MB left, 3 MB/s with 150 MB left: 250 MB at 5 MB/s.
+  test('time is everything left divided by the total speed', () {
+    // 100 MB and 150 MB left: 250 MB at 2 + 3 MB/s.
     final DownloadQueueEstimate? estimate =
         DownloadQueueEstimate.of(<DownloadItem>[
       _item(1, DownloadStatus.downloading,
-          progress: 0.5, speed: 2, eta: const Duration(seconds: 50)),
+          progress: 0.5, speed: 2, sizeMb: 200),
       _item(2, DownloadStatus.downloading,
-          progress: 0.25, speed: 3, eta: const Duration(seconds: 50)),
+          progress: 0.25, speed: 3, sizeMb: 200),
     ]);
     expect(estimate!.speedMbps, 5);
     expect(estimate.remaining, const Duration(seconds: 50));
   });
 
-  test('a waiting video counts with the average size, a paused one not', () {
-    // Running: 100 MB left at half way, so 200 MB in all; the waiting one is
-    // taken as 200 MB too: 300 MB at 2 MB/s.
+  test('a slow video does not stretch the queue to its own time left', () {
+    // 90 MB and 900 MB left at 9 + 1 MB/s: 99 s, though the second video
+    // alone would need 900 s at its present speed.
     final DownloadQueueEstimate? estimate =
         DownloadQueueEstimate.of(<DownloadItem>[
       _item(1, DownloadStatus.downloading,
-          progress: 0.5, speed: 2, eta: const Duration(seconds: 50)),
-      _item(2, DownloadStatus.queued),
-      _item(3, DownloadStatus.paused, progress: 0.1),
+          progress: 0.1,
+          speed: 9,
+          eta: const Duration(seconds: 10),
+          sizeMb: 100),
+      _item(2, DownloadStatus.downloading,
+          progress: 0.1,
+          speed: 1,
+          eta: const Duration(seconds: 900),
+          sizeMb: 1000),
+    ]);
+    expect(estimate!.remaining, const Duration(seconds: 99));
+  });
+
+  test('a waiting video of known size counts in full, a paused one not', () {
+    // 100 MB left and 500 MB waiting at 2 MB/s.
+    final DownloadQueueEstimate? estimate =
+        DownloadQueueEstimate.of(<DownloadItem>[
+      _item(1, DownloadStatus.downloading,
+          progress: 0.5, speed: 2, sizeMb: 200),
+      _item(2, DownloadStatus.queued, sizeMb: 500),
+      _item(3, DownloadStatus.paused, progress: 0.1, sizeMb: 900),
     ]);
     expect(estimate!.speedMbps, 2);
-    expect(estimate.remaining, const Duration(seconds: 150));
+    expect(estimate.remaining, const Duration(seconds: 300));
   });
 
-  test('a speed without a time left still counts', () {
-    final DownloadQueueEstimate? estimate =
-        DownloadQueueEstimate.of(<DownloadItem>[
-      _item(1, DownloadStatus.downloading, progress: 0.3, speed: 1.5),
-    ]);
-    expect(estimate!.speedMbps, 1.5);
-    expect(estimate.remaining, isNull);
-  });
-
-  test('the queue ends no sooner than its slowest running video', () {
-    // 10 MB and 100 MB left at 1 MB/s each: the second needs 100 s on its own.
+  test('a waiting video of unknown size is taken as the average one', () {
+    // 100 MB and 300 MB left, the waiting one is taken as 300 MB:
+    // 700 MB at 2 MB/s.
     final DownloadQueueEstimate? estimate =
         DownloadQueueEstimate.of(<DownloadItem>[
       _item(1, DownloadStatus.downloading,
-          progress: 0.9, speed: 1, eta: const Duration(seconds: 10)),
+          progress: 0.5, speed: 1, sizeMb: 200),
       _item(2, DownloadStatus.downloading,
-          progress: 0.5, speed: 1, eta: const Duration(seconds: 100)),
+          progress: 0.25, speed: 1, sizeMb: 400),
+      _item(3, DownloadStatus.queued),
     ]);
-    expect(estimate!.remaining, const Duration(seconds: 100));
+    expect(estimate!.remaining, const Duration(seconds: 350));
   });
 
   test('no size to go by yet: speed only', () {
     final DownloadQueueEstimate? estimate =
         DownloadQueueEstimate.of(<DownloadItem>[
-      _item(1, DownloadStatus.downloading,
-          progress: 0, speed: 2, eta: const Duration(seconds: 50)),
+      _item(1, DownloadStatus.downloading, progress: 0.3, speed: 1.5),
       _item(2, DownloadStatus.queued),
     ]);
-    expect(estimate!.speedMbps, 2);
+    expect(estimate!.speedMbps, 1.5);
     expect(estimate.remaining, isNull);
   });
 

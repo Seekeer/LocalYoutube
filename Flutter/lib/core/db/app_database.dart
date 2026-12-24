@@ -78,6 +78,7 @@ class AppDatabase {
         queued_at TEXT,
         speed_mbps REAL,
         eta_seconds INTEGER,
+        total_bytes INTEGER,
         updated_at TEXT NOT NULL
       )
       ''',
@@ -123,6 +124,11 @@ class AppDatabase {
     try {
       await _database.customStatement(
         'ALTER TABLE downloads ADD COLUMN eta_seconds INTEGER',
+      );
+    } catch (_) {}
+    try {
+      await _database.customStatement(
+        'ALTER TABLE downloads ADD COLUMN total_bytes INTEGER',
       );
     } catch (_) {}
     try {

@@ -177,6 +177,45 @@ void main() {
     verifyNever(() => logs.error(any(), any(), any()));
   });
 
+  test('the reported file size is saved and outlives an update without it',
+      () async {
+    final DownloadTask task = DownloadTask(
+      taskId: 'size',
+      url: 'https://example.com/video.mp4',
+      metaData: '1',
+      updates: Updates.statusAndProgress,
+    );
+    DownloadItem stored = DownloadItem(
+      videoId: 1,
+      status: DownloadStatus.downloading,
+      progress: 0,
+      remoteUrl: task.url,
+      taskId: task.taskId,
+      queuedAt: DateTime.utc(2026),
+      updatedAt: DateTime.utc(2026),
+    );
+    final StreamController<TaskUpdate> updates = StreamController<TaskUpdate>();
+    addTearDown(updates.close);
+    when(() => downloader.updates).thenAnswer((_) => updates.stream);
+    when(() => repository.listAll())
+        .thenAnswer((_) async => <DownloadItem>[stored]);
+    when(() => repository.findByVideoId(1)).thenAnswer((_) async => stored);
+    when(() => repository.save(any())).thenAnswer((Invocation invocation) async {
+      stored = invocation.positionalArguments.single as DownloadItem;
+    });
+    await service.initialize();
+
+    updates.add(TaskProgressUpdate(
+        task, 0.1, 200 * 1000 * 1000, 2, const Duration(seconds: 90)));
+    await pumpEventQueue();
+    expect(stored.totalBytes, 200 * 1000 * 1000);
+
+    updates.add(TaskProgressUpdate(task, 0.5));
+    await pumpEventQueue();
+    expect(stored.progress, 0.5);
+    expect(stored.totalBytes, 200 * 1000 * 1000);
+  });
+
   test('keeps foreground downloads without completion or error notifications',
       () async {
     await service.initialize();

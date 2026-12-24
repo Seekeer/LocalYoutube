@@ -58,6 +58,7 @@ class DownloadItem {
     this.title,
     this.speedMbps,
     this.eta,
+    this.totalBytes,
     this.localPath,
     this.taskId,
   });
@@ -69,6 +70,9 @@ class DownloadItem {
   final String? title;
   final double? speedMbps;
   final Duration? eta;
+
+  /// Size of the whole file; null until the server has reported it.
+  final int? totalBytes;
   final String? localPath;
   final String? taskId;
   final DateTime queuedAt;
@@ -81,6 +85,7 @@ class DownloadItem {
     String? title,
     double? speedMbps,
     Duration? eta,
+    int? totalBytes,
     String? localPath,
     String? taskId,
     DateTime? queuedAt,
@@ -99,6 +104,7 @@ class DownloadItem {
       title: clearTitle ? null : title ?? this.title,
       speedMbps: clearSpeedMbps ? null : speedMbps ?? this.speedMbps,
       eta: clearEta ? null : eta ?? this.eta,
+      totalBytes: totalBytes ?? this.totalBytes,
       localPath: clearLocalPath ? null : localPath ?? this.localPath,
       taskId: clearTaskId ? null : taskId ?? this.taskId,
       queuedAt: queuedAt ?? this.queuedAt,
@@ -117,6 +123,7 @@ class DownloadItem {
     final String queuedAtRaw = (map['queued_at'] ?? '').toString();
     final double? speedMbps = (map['speed_mbps'] as num?)?.toDouble();
     final int? etaSeconds = (map['eta_seconds'] as num?)?.toInt();
+    final int? totalBytes = (map['total_bytes'] as num?)?.toInt();
     final String updatedAtRaw = (map['updated_at'] ?? '').toString();
     final DateTime updatedAt =
         DateTime.tryParse(updatedAtRaw)?.toUtc() ?? DateTime.now().toUtc();
@@ -134,6 +141,7 @@ class DownloadItem {
       eta: etaSeconds == null || etaSeconds < 0
           ? null
           : Duration(seconds: etaSeconds),
+      totalBytes: totalBytes == null || totalBytes <= 0 ? null : totalBytes,
       localPath: localPathRaw.trim().isEmpty ? null : localPathRaw,
       taskId: taskIdRaw.trim().isEmpty ? null : taskIdRaw,
       queuedAt: queuedAt,

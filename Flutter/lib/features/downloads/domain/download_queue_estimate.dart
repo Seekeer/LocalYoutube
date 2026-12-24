@@ -5,73 +5,62 @@ import 'download_models.dart';
 class DownloadQueueEstimate {
   const DownloadQueueEstimate({required this.speedMbps, this.remaining});
 
+  static const double _bytesPerMb = 1000 * 1000;
+
   /// Megabytes per second, summed over the downloads running now.
   final double speedMbps;
 
-  /// Time until the last running or waiting video is done; null while no
-  /// running download has reported a size to estimate from.
+  /// Megabytes left in all running and waiting videos divided by [speedMbps];
+  /// null while no video in the queue has a known size.
   final Duration? remaining;
 
   /// Null when nothing is downloading at a known speed.
   static DownloadQueueEstimate? of(Iterable<DownloadItem> items) {
     double speed = 0;
     double remainingMb = 0;
-    final List<double> knownSizesMb = <double>[];
-    Duration longestRunning = Duration.zero;
-    int unknownSize = 0;
+    double knownSizesMb = 0;
+    int knownSizes = 0;
     double unknownLeftFraction = 0;
 
     for (final DownloadItem item in items) {
       if (!item.status.isActive) {
         continue; // Paused, finished and failed videos do not finish by waiting.
       }
-      final double progress = item.progress.clamp(0, 1).toDouble();
       final double? itemSpeed = item.speedMbps;
-      final Duration? eta = item.eta;
-      final bool running = item.status == DownloadStatus.downloading &&
+      if (item.status == DownloadStatus.downloading &&
           itemSpeed != null &&
-          itemSpeed > 0;
-      if (running) {
+          itemSpeed > 0) {
         speed += itemSpeed;
       }
-      if (running && eta != null) {
-        if (eta > longestRunning) {
-          longestRunning = eta;
-        }
-        final double leftMb = itemSpeed * eta.inMilliseconds / 1000;
-        remainingMb += leftMb;
-        if (progress >= 0.02 && progress < 1) {
-          knownSizesMb.add(leftMb / (1 - progress));
-        }
+      final double leftFraction = 1 - item.progress.clamp(0, 1).toDouble();
+      final int? totalBytes = item.totalBytes;
+      if (totalBytes == null) {
+        unknownLeftFraction += leftFraction;
         continue;
       }
-      // Waiting, or running without a reported time left: its size is guessed
-      // from the videos whose size is known.
-      unknownSize++;
-      unknownLeftFraction += 1 - progress;
+      final double sizeMb = totalBytes / _bytesPerMb;
+      knownSizesMb += sizeMb;
+      knownSizes++;
+      remainingMb += sizeMb * leftFraction;
     }
 
     if (speed <= 0) {
       return null;
     }
-    if (unknownSize > 0) {
-      if (knownSizesMb.isEmpty) {
+    if (unknownLeftFraction > 0) {
+      if (knownSizes == 0) {
         return DownloadQueueEstimate(speedMbps: speed);
       }
-      final double averageMb =
-          knownSizesMb.reduce((double a, double b) => a + b) /
-              knownSizesMb.length;
-      remainingMb += averageMb * unknownLeftFraction;
+      // The server reports a size only once a video starts downloading; until
+      // then a video is taken as the average of the known ones.
+      remainingMb += knownSizesMb / knownSizes * unknownLeftFraction;
     }
     if (remainingMb <= 0) {
       return DownloadQueueEstimate(speedMbps: speed);
     }
-    final Duration shared = Duration(seconds: (remainingMb / speed).round());
-    // Bandwidth freed by a finished download need not go to the others, so
-    // the queue never ends before its slowest running video does.
     return DownloadQueueEstimate(
       speedMbps: speed,
-      remaining: shared > longestRunning ? shared : longestRunning,
+      remaining: Duration(seconds: (remainingMb / speed).round()),
     );
   }
 }

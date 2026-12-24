@@ -561,6 +561,7 @@ class BackgroundDownloaderDownloadService implements DownloadService {
       eta: update.hasTimeRemaining && !update.timeRemaining.isNegative
           ? update.timeRemaining
           : null,
+      totalBytes: update.expectedFileSize > 0 ? update.expectedFileSize : null,
       taskId: update.task.taskId,
       updatedAt: nowUtc,
     );
