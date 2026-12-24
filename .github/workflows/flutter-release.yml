@@ -124,6 +124,11 @@ jobs:
           target.chmod(0o600)
           PY
 
+      - name: Prefer the Maven Central mirror
+        run: >-
+          install -D -m 644 android/ci/maven-central-mirror.init.gradle.kts
+          "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle.kts"
+
       - name: Build signed channel APK
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: |
