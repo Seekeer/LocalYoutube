@@ -58,7 +58,6 @@ class BackgroundApkDownloadService implements ApkDownloadService {
   final FileDownloader _downloader = FileDownloader();
   final _events = StreamController<ApkTransferEvent>.broadcast();
   final Map<String, DownloadTask> _prepared = {};
-  final _verifier = ApkVerifier();
   Directory? _directory;
   Future<void>? _initializing;
 
@@ -181,7 +180,7 @@ class BackgroundApkDownloadService implements ApkDownloadService {
   }
 
   @override
-  Future<bool> verify(SavedApk apk) => _verifier.verify(apk);
+  Future<bool> verify(SavedApk apk) => verifyApkFile(apk);
 
   @override
   Future<bool> requestNotifications() async {
@@ -198,26 +197,6 @@ class BackgroundApkDownloadService implements ApkDownloadService {
   void dispose() {
     _downloader.unregisterCallbacks(group: group);
     unawaited(_events.close());
-  }
-}
-
-/// Remembers the last APK that passed [verifyApkFile] so that installing right
-/// after a download does not hash the whole file again. A changed size or
-/// modification time, another version or an application restart hashes it anew.
-class ApkVerifier {
-  (String, String, int, DateTime)? _verified;
-
-  Future<bool> verify(SavedApk apk) async {
-    // Taken before hashing: a write during the hashing must not be remembered.
-    final stat = await FileStat.stat(apk.path);
-    final current = (apk.path, apk.update.sha256, stat.size, stat.modified);
-    if (stat.type == FileSystemEntityType.file && _verified == current) {
-      return true;
-    }
-    _verified = null;
-    final valid = await verifyApkFile(apk);
-    if (valid) _verified = current;
-    return valid;
   }
 }
 
