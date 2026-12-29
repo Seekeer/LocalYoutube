@@ -98,6 +98,14 @@ android {
         manifestPlaceholders["appLabel"] = "localtube"
     }
 
+    // Plugin AARs carry every ABI. Without Flutter's own libraries for them the app
+    // would install on such devices and crash, so an arm64 build ships arm64 only.
+    if (providers.gradleProperty("target-platform").orNull == "android-arm64") {
+        packaging {
+            jniLibs.excludes += listOf("lib/armeabi-v7a/**", "lib/x86/**", "lib/x86_64/**")
+        }
+    }
+
     flavorDimensions += "env"
     productFlavors {
         create("dev") {
