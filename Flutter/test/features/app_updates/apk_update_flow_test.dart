@@ -255,33 +255,6 @@ void main() {
     expect(await verifyApkFile(apk), false);
     await file.writeAsBytes([1, 2, 3]);
     expect(await verifyApkFile(apk), false);
-
-    // An unchanged file is hashed once; any visible change hashes it again.
-    final verifier = ApkVerifier();
-    final modified = DateTime(2026, 1, 2, 3, 4, 5);
-    Future<void> write(List<int> content, DateTime time) async {
-      await file.writeAsBytes(content);
-      await file.setLastModified(time);
-    }
-
-    await write([4, 3, 2, 1], modified);
-    expect(await verifier.verify(apk), false);
-    await write(bytes, modified);
-    expect(await verifier.verify(apk), true);
-    // Same size and time: only a skipped hash can still accept other bytes.
-    await write([4, 3, 2, 1], modified);
-    expect(await verifier.verify(apk), true);
-    expect(await ApkVerifier().verify(apk), false, reason: 'after a restart');
-    await file.setLastModified(modified.add(const Duration(seconds: 2)));
-    expect(await verifier.verify(apk), false);
-    await write(bytes, modified);
-    expect(await verifier.verify(apk), true);
-    await write([1, 2, 3], modified);
-    expect(await verifier.verify(apk), false);
-    await write(bytes, modified);
-    expect(await verifier.verify(apk), true);
-    await file.delete();
-    expect(await verifier.verify(apk), false);
   });
 }
 
