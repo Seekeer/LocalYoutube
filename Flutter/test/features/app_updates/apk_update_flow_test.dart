@@ -34,7 +34,9 @@ void main() {
       await tester.tap(find.text('Скачать обновление'));
       await tester.pumpAndSettle();
       expect(h.downloads.starts, 1);
-      expect(h.downloads.url!.host, '192.0.2.10');
+      expect(h.downloads.url!.host, 'api.example');
+      expect(h.downloads.url!.scheme, 'https');
+      expect(h.downloads.url!.path, startsWith('/api/app-updates/'));
       // A second request while active must not create another task.
       await h.controller.download(h.update);
       expect(h.downloads.starts, 1);

@@ -147,7 +147,7 @@ void main() {
         throwsFormatException);
   });
 
-  test('Windows updates use only the HTTPS API; Android keeps the LAN listener',
+  test('Windows and Android updates use only the HTTPS API',
       () {
     const config = AppConfig(
         apiBaseUrl: 'https://api.example.test:9999/',
@@ -164,7 +164,7 @@ void main() {
     expect(
         updateServerUri(config, 'stable', '/app-updates/stable/latest')
             .toString(),
-        'http://192.0.2.10:55/app-updates/stable/latest');
+        'https://api.example.test:9999/app-updates/stable/latest');
     const plain = AppConfig(
         apiBaseUrl: 'http://api.example.test',
         connectTimeoutMs: 1,
@@ -172,6 +172,8 @@ void main() {
         sendTimeoutMs: 1,
         localApiHost: '192.0.2.10',
         localApiPort: 55);
+    expect(() => updateServerUri(plain, 'stable', '/x'),
+        throwsA(isA<UpdateServerNotConfigured>()));
     expect(() => updateServerUri(plain, 'windows-stable', '/x'),
         throwsA(isA<UpdateServerNotConfigured>()));
   });

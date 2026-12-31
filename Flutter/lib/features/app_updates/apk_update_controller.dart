@@ -102,17 +102,7 @@ final apkUpdateControllerProvider =
     () => ref.read(openUpdatePlaybackSurfacesProvider).count > 0
         ? 'Закройте просмотр перед установкой обновления'
         : ref.read(updateInstallBlockProvider),
-    (path) {
-      final config = ref.read(appConfigProvider);
-      if (config.localApiHost.trim().isEmpty || config.localApiPort <= 0) {
-        throw StateError('LAN update server is not configured');
-      }
-      return Uri(
-          scheme: 'http',
-          host: config.localApiHost,
-          port: config.localApiPort,
-          path: path);
-    },
+    (path) => updateServerUri(ref.read(appConfigProvider), 'stable', path),
   );
 });
 
@@ -229,7 +219,7 @@ class ApkUpdateController extends StateNotifier<ApkUpdateState> {
       }
     } catch (_) {
       if (mounted) {
-        _failed('Ошибка загрузки. Проверьте локальную сеть и повторите.');
+        _failed('Ошибка загрузки. Проверьте подключение к интернету и повторите.');
       }
     } finally {
       _starting = false;

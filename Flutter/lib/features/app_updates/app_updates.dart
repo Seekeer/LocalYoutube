@@ -130,24 +130,21 @@ final appUpdateAttentionProvider = Provider<bool>((ref) {
 
 /// Text of the update card for [status]; null while nothing was checked.
 String? appUpdateStatusMessage(UpdateStatus status, InstalledApp? installed) {
-  final windows = installed?.isWindows ?? false;
   return switch (status) {
     UpdateStatus.idle => null,
     UpdateStatus.checking => 'Проверка обновлений…',
     UpdateStatus.available => 'Доступна новая версия',
     UpdateStatus.current => 'Новых обновлений нет',
     UpdateStatus.noBuilds => 'Для этого канала ещё нет опубликованных сборок',
-    UpdateStatus.unavailable => windows
-        ? 'Сервер обновлений недоступен. Проверьте подключение к серверу и повторите проверку.'
-        : 'Сервер обновлений недоступен. Подключитесь к локальной сети и повторите проверку.',
+    UpdateStatus.unavailable =>
+      'Сервер обновлений недоступен. Проверьте подключение к интернету и повторите проверку.',
     UpdateStatus.incompatible =>
       'Сервер вернул несовместимые сведения об обновлении',
     UpdateStatus.channelNotServed =>
       'Сервер обновлений пока не поддерживает канал ${installed?.channelLabel ?? ''}. '
           'Обновления появятся, когда сервер обновят.',
-    UpdateStatus.misconfigured => windows
-        ? 'Обновления Windows приходят только с HTTPS-адреса сервера. Подключитесь к серверу по HTTPS.'
-        : 'В этой сборке не задан адрес локального сервера обновлений.',
+    UpdateStatus.misconfigured =>
+      'Обновления приходят только с HTTPS-адреса сервера. Подключитесь к серверу по HTTPS.',
     UpdateStatus.unsupported =>
       'Эта сборка не получает обновлений: они есть только у сборок Preview и Stable.',
   };

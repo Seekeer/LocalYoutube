@@ -88,10 +88,10 @@ void main() {
   testWidgets('a build without an update server address says so',
       (tester) async {
     await tester.pumpWidget(app((_) async =>
-        throw const UpdateServerNotConfigured('LAN update server')));
+        throw const UpdateServerNotConfigured('HTTPS update server')));
     await tester.pumpAndSettle();
     expect(
-        find.text('В этой сборке не задан адрес локального сервера обновлений.'),
+        find.text('Обновления приходят только с HTTPS-адреса сервера. Подключитесь к серверу по HTTPS.'),
         findsOneWidget);
     expect(find.textContaining('недоступен'), findsNothing);
   });

@@ -49,37 +49,20 @@ final installedAppProvider = Provider<InstalledAppSource>((ref) => () async {
           info['versionCode'] as int, info['versionName'] as String);
     });
 
-/// Address of an update endpoint for [channel].
-///
-/// Android updates use the configured LAN listener directly; the Android
-/// installer still checks the APK signature. Windows bundles carry no code
-/// signature, so their metadata and packages come only from the HTTPS API,
-/// whose TLS certificate authenticates the published SHA-256.
+/// Updates use the external HTTPS API independently of media routing.
 Uri updateServerUri(AppConfig config, String channel, String path) {
-  if (channel.startsWith('windows-')) {
-    final base = Uri.tryParse(config.apiBaseUrl.trim());
-    if (base == null || base.scheme != 'https' || base.host.isEmpty) {
-      throw const UpdateServerNotConfigured(
-          'HTTPS update server is not configured');
-    }
-    final prefix = base.path.endsWith('/')
-        ? base.path.substring(0, base.path.length - 1)
-        : base.path;
-    return Uri(
-        scheme: 'https',
-        host: base.host,
-        port: base.hasPort ? base.port : null,
-        path: '$prefix$path');
+  final base = Uri.tryParse(config.apiBaseUrl.trim());
+  if (base == null || base.scheme != 'https' || base.host.isEmpty) {
+    throw const UpdateServerNotConfigured('HTTPS update server is not configured');
   }
-  if (config.localApiHost.trim().isEmpty || config.localApiPort <= 0) {
-    throw const UpdateServerNotConfigured(
-        'LAN update server is not configured');
-  }
+  final prefix = base.path.endsWith('/')
+      ? base.path.substring(0, base.path.length - 1)
+      : base.path;
   return Uri(
-      scheme: 'http',
-      host: config.localApiHost,
-      port: config.localApiPort,
-      path: path);
+      scheme: 'https',
+      host: base.host,
+      port: base.hasPort ? base.port : null,
+      path: '$prefix$path');
 }
 
 // Updates never use media routing, authentication refresh, or change the
@@ -88,7 +71,7 @@ final updateSourceProvider = Provider<UpdateSource>((ref) => (channel) async {
       final uri = updateServerUri(ref.read(appConfigProvider), channel,
           '/app-updates/$channel/latest');
       // The HTTPS route may leave the LAN, so it gets more time.
-      final timeout = Duration(seconds: uri.scheme == 'https' ? 15 : 5);
+      const timeout = Duration(seconds: 15);
       final client = Dio(
           BaseOptions(connectTimeout: timeout, receiveTimeout: timeout));
       try {
